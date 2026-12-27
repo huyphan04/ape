@@ -102,7 +102,8 @@ def system_prompt(role: str) -> str:
 
 def build_user_context(project: dict, task: dict, requirements: list[dict],
                        recent_events: list[dict], last_result: str = "",
-                       siblings: list[dict] | None = None) -> str:
+                       siblings: list[dict] | None = None,
+                       budget_note: str = "") -> str:
     """Stable-prefix context: brief first (prompt-cache friendly), task last."""
     lines: list[str] = ["# Project brief",
                         f"Name: {project['name']}",
@@ -143,5 +144,8 @@ def build_user_context(project: dict, task: dict, requirements: list[dict],
     if task.get("verify_command"):
         lines.append(f"Declared verify command: {task['verify_command']}")
     lines.append("")
+    if budget_note:
+        lines.append(f"# Budget awareness\n{budget_note}")
+        lines.append("")
     lines.append("Decide the next single action and reply with the JSON object.")
     return "\n".join(lines)

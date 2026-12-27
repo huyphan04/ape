@@ -314,8 +314,15 @@ class AgentRuntime:
 
             # ---- context + inference
             events = self.store.recent_events(pid, tid, limit=15)
+            used = self.policy.counter(pid, f"calls:task:{tid}")
+            budget_note = (
+                f"Model calls used on this task: {used}/{max_calls}. "
+                f"When the expected outcome above is met and you have executed "
+                f"the verification yourself, choose claim_complete. Do not "
+                f"spend cycles re-reading files you already know.")
             context = build_user_context(project, task, requirements, events,
-                                         last_result=last_result, siblings=siblings)
+                                         last_result=last_result, siblings=siblings,
+                                         budget_note=budget_note)
             messages = [
                 {"role": "system", "content": system_prompt(role)},
                 {"role": "user", "content": context},
