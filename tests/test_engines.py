@@ -10,7 +10,7 @@ from helpers import git, make_env
 
 from ape import antislop
 from ape.antirecursion import (NoProgressTracker, RetryBudget,
-                               failure_signature)
+                               action_fingerprint, failure_signature)
 from ape.execeng import ExecutionEngine
 from ape.policy import Policy
 from ape.store import Store
@@ -97,6 +97,46 @@ class TestNoProgressTracker(unittest.TestCase):
         self.assertFalse(t.record("fp1"))
         self.assertFalse(t.record("fp1"))
         self.assertTrue(t.record("fp1"))
+
+    def test_repeat_reads_collapse(self):
+        """Repeated read_file with distinct paths must share one fingerprint
+        so the no-progress detector stalls the read-only loop (pilot defect:
+        distinct paths used to mean distinct fingerprints forever)."""
+        a = action_fingerprint({"action": "read_file",
+                                "path": "internal/task/task.go"})
+        b = action_fingerprint({"action": "read_file",
+                                "path": "internal/task/sqlite.go"})
+        self.assertEqual(a, b)
+        t = NoProgressTracker(2)
+        self.assertFalse(t.record(a))
+        self.assertTrue(t.record(b))
+
+    def test_run_kind_collapses(self):
+        """Consecutive run commands collapse to the run kind."""
+        a = action_fingerprint({"action": "run", "command": "go build ./..."})
+        b = action_fingerprint({"action": "run", "command": "go test ./..."})
+        self.assertEqual(a, b)
+
+    def test_write_file_targets_stay_distinct(self):
+        """write_file keeps a per-target digest: two different files are two
+        fingerprints, so real multi-file progress never stalls."""
+        a = action_fingerprint({"action": "write_file", "path": "a.go",
+                                "content": "package a"})
+        b = action_fingerprint({"action": "write_file", "path": "b.go",
+                                "content": "package b"})
+        self.assertNotEqual(a, b)
+        t = NoProgressTracker(2)
+        self.assertFalse(t.record(a))
+        self.assertFalse(t.record(b))
+
+    def test_action_dataclass_supported(self):
+        """agent.py passes Action(kind=..., payload=...) instances."""
+        class Act:
+            kind = "read_file"
+            payload = {"path": "x.go"}
+        a = action_fingerprint(Act())
+        b = action_fingerprint({"action": "read_file", "path": "y.go"})
+        self.assertEqual(a, b)
 
 
 class TestQualityGate(unittest.TestCase):

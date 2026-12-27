@@ -40,3 +40,11 @@ Labeled honestly per mission §5.5. Anything unverified is marked **unverified**
     actions; operators raise it per project (pilot uses 8192).
 12. **Git identity** for checkpoint commits: configured per-workspace by
     intake (`ape@local`); no global identity assumed.
+13. **No-progress fingerprints are kind-coarse.** `action_fingerprint` used to
+    dump the whole action JSON, so `read_file`s of distinct paths produced
+    distinct fingerprints and a read-only loop never stalled — the pilot API
+    task burned 40/60/80-cycle budgets re-reading the same files. The fix
+    collapses `read_file`/`run` to their kind (write_file/decompose keep a
+    per-target digest). Residual trade-off: every `run` command shares one
+    fingerprint, so alternating legitimate commands (go build → go test) can
+    trip the bounded single recovery attempt; that is accepted, not silent.

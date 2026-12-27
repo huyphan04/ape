@@ -27,9 +27,29 @@ def failure_signature(role: str, action, result_summary: str = "") -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def action_fingerprint(action: dict) -> str:
-    """Fingerprint of a proposed action (for repeat detection)."""
-    return json.dumps(action, sort_keys=True, default=str)[:2000]
+def action_fingerprint(action) -> str:
+    """Fingerprint of a proposed action (for repeat detection).
+
+    Coarse by design: the action kind, plus a short payload digest only for
+    kinds whose argument is the work product (write_file, decompose). The
+    read-only kinds (read_file, run) collapse to their kind alone, so repeated
+    reads or commands with no write or claim trip the no-progress detector.
+    (Pilot defect T-456a765f20: 40+ cycles re-reading the same files under
+    distinct paths never stalled because each path was a distinct fingerprint.)
+    Accepts a raw action dict or an ape.agent.Action instance.
+    """
+    if isinstance(action, dict):
+        kind = str(action.get("action", "?"))
+        payload = action
+    else:  # Action dataclass
+        kind = str(getattr(action, "kind", "?"))
+        payload = getattr(action, "payload", {}) or {}
+    if kind in ("read_file", "run", "claim_complete", "block", "noop"):
+        return kind
+    target = (payload.get("path") or payload.get("command")
+              or payload.get("reason") or payload.get("summary")
+              or json.dumps(payload, sort_keys=True, default=str)[:200])
+    return f"{kind}|{hashlib.sha1(str(target).encode('utf-8')).hexdigest()[:10]}"
 
 
 class RetryBudget:
