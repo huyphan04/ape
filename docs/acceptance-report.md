@@ -15,6 +15,17 @@ and the actual test run (`data/test-run-10.txt`, **82 tests, OK**).
 | `tests/test_orchestrator.py` | TestIntake, TestHappyPath, TestErrorContainment, TestConversationLifecycle | intake, full pipeline, lifecycle |
 | `tests/test_scenarios.py` | TestScenario01..14 | the 14 required scenarios |
 
+**Suite evolution at pilot completion**: 82 tests at handoff → **92 mission
+tests** (`data/test-run-mission.txt`, OK) after the 5 fingerprint regression
+tests and v2.1-era additions to the mission modules. The full suite
+(`data/test-run-final.txt`) runs 125 tests: +38 from a parallel **APE v2.1
+control-plane session** (trail `.audit/ape-v2.1.tsv`) that added a REST/WS
+service, dashboard, and CLI-over-API on top of v2.0 — `test_control.py`
+passes; `test_server.py` has 23 errors (a `BaseRequestHandler.__init__()`
+signature bug in `ape/server.py`; that session's pwsh was ACL-blocked, so the
+v2.1 tests were never run). Recorded in `docs/pilot-evidence.md` §9, not
+silently fixed.
+
 ## Acceptance criteria
 
 | AC | Criterion | Implementation | Test evidence |
