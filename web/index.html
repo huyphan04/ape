@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>APE Backend</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">APE</span>
+    <span class="brand-sub">Autonomous Project Executor</span>
+    <span id="conn" class="conn">connecting…</span>
+    <button id="token-btn" class="btn ghost" title="set API token">token</button>
+  </header>
+
+  <nav class="sidebar" id="nav">
+    <a href="#overview" data-view="overview">Overview</a>
+    <a href="#projects" data-view="projects">Projects</a>
+    <a href="#live" data-view="live">Live Execution</a>
+    <a href="#code" data-view="code">Code &amp; Verification</a>
+    <a href="#monitor" data-view="monitor">System Monitoring</a>
+    <a href="#settings" data-view="settings">Settings &amp; Policies</a>
+  </nav>
+
+  <main id="views">
+    <section id="view-overview" class="view">
+      <h2>Overview</h2>
+      <div class="cards" id="overview-cards"></div>
+      <h3>Projects</h3>
+      <div class="table-wrap"><table id="overview-projects"></table></div>
+    </section>
+
+    <section id="view-projects" class="view">
+      <h2>Projects</h2>
+      <div class="panel">
+        <h3>New project</h3>
+        <form id="create-form">
+          <label>Name <input id="f-name" required></label>
+          <label>Objective <input id="f-objective" required></label>
+          <label>Workspace <input id="f-workspace" required
+               placeholder="absolute path"></label>
+          <label>Requirements (one per line)
+            <textarea id="f-reqs" rows="3"></textarea></label>
+          <label>Acceptance criteria (one per line)
+            <textarea id="f-acc" rows="3"></textarea></label>
+          <button class="btn" type="submit">Create project</button>
+        </form>
+        <p id="create-msg" class="msg"></p>
+      </div>
+      <div class="table-wrap"><table id="project-table"></table></div>
+      <div id="project-detail" class="panel hidden"></div>
+    </section>
+
+    <section id="view-live" class="view">
+      <h2>Live Execution</h2>
+      <div class="row">
+        <label>Project
+          <select id="live-project"></select></label>
+        <span id="live-status" class="msg"></span>
+      </div>
+      <div class="cards" id="live-cards"></div>
+      <div class="table-wrap"><table id="live-tasks"></table></div>
+      <h3>Event log</h3>
+      <div class="table-wrap"><table id="live-events"></table></div>
+    </section>
+
+    <section id="view-code" class="view">
+      <h2>Code &amp; Verification</h2>
+      <div class="row">
+        <label>Project
+          <select id="code-project"></select></label>
+        <label>Git view
+          <select id="git-view">
+            <option value="status">status</option>
+            <option value="diff">diff</option>
+            <option value="log">log</option>
+            <option value="head">head</option>
+          </select></label>
+      </div>
+      <pre id="git-output" class="output"></pre>
+      <h3>Evidence</h3>
+      <div class="table-wrap"><table id="evidence-table"></table></div>
+      <h3>Checkpoints</h3>
+      <div class="table-wrap"><table id="checkpoint-table"></table></div>
+    </section>
+
+    <section id="view-monitor" class="view">
+      <h2>System Monitoring</h2>
+      <div class="cards" id="monitor-cards"></div>
+      <h3>Gateway</h3>
+      <pre id="monitor-strata" class="output"></pre>
+      <h3>Inference usage (selected project)</h3>
+      <pre id="monitor-usage" class="output"></pre>
+    </section>
+
+    <section id="view-settings" class="view">
+      <h2>Settings &amp; Policies</h2>
+      <div class="row">
+        <label>Project
+          <select id="settings-project"></select></label>
+      </div>
+      <div class="table-wrap"><table id="policy-table"></table></div>
+      <div class="panel">
+        <h3>Set policy value</h3>
+        <form id="policy-form">
+          <label>Key <input id="f-policy-key" required></label>
+          <label>Value <input id="f-policy-value" required></label>
+          <button class="btn" type="submit">Set</button>
+        </form>
+        <p id="policy-msg" class="msg"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

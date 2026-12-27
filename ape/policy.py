@@ -51,6 +51,7 @@ def load_config() -> dict:
     cfg.setdefault("strata_key_env", "APE_STRATA_KEY")
     cfg.setdefault("strata_key_file", r"E:\strata_llm\api.txt")
     cfg.setdefault("data_dir", str(DATA_DIR))
+    cfg.setdefault("ape_server_url", os.environ.get("APE_SERVER_URL", "http://127.0.0.1:8420"))
     return cfg
 
 

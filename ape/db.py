@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # v2: + control table (desired-state commands)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -147,6 +147,14 @@ CREATE TABLE IF NOT EXISTS conversations (
     resume_payload TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS control (
+    project_id    TEXT PRIMARY KEY,
+    desired_state TEXT NOT NULL DEFAULT 'idle',   -- idle | run | paused | stopped
+    generation    INTEGER NOT NULL DEFAULT 0,
+    reason        TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, id);
 CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence(task_id, kind);
@@ -154,11 +162,15 @@ CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence(task_id, kind);
 
 
 def connect(db_path: Path | str) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn = sqlite3.connect(str(db_path), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
+    # The backend serves handler threads, a runner thread, and a broker thread
+    # from separate Store connections (rfc-v2.1 §3). Handler threads sharing
+    # the API connection are serialized by ApeServer.store_lock; file-level
+    # contention is handled by WAL + busy_timeout.
     return conn
 
 

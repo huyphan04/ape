@@ -1,4 +1,4 @@
-# APE v2.0 — Known Limitations
+# APE v2.1 — Known Limitations
 
 Labeled honestly per mission §5.5. Anything unverified is marked **unverified**.
 
@@ -48,3 +48,33 @@ Labeled honestly per mission §5.5. Anything unverified is marked **unverified**
     per-target digest). Residual trade-off: every `run` command shares one
     fingerprint, so alternating legitimate commands (go build → go test) can
     trip the bounded single recovery attempt; that is accepted, not silent.
+
+## v2.1 additions (Backend service)
+
+14. **Broker polls; it does not push.** The event broker polls the `events`
+    table every 0.5 s. Event delivery latency is up to one poll interval plus
+    broadcast time; ordering is by event id. The socket is delivery only —
+    durability lives in the table (ADR-009).
+15. **Pause/stop granularity is task boundaries.** Control is sampled between
+    tasks; a pause issued mid-inference applies when the current task cycle
+    ends. A single-task project with no further eligible tasks completes
+    before a late pause is sampled. Documented in rfc-v2.1 §6, not hidden.
+16. **WebSocket read loop is minimal.** Client frames other than ping/close
+    are ignored (the stream is server-to-client); fragmentation is not
+    reassembled. Sufficient for the dashboard and tests; a full client
+    implementation would need continuation handling.
+17. **SQLite thread model.** One API connection shared by handler threads,
+    serialized per request by `store_lock`; runner and broker own separate
+    connections (`check_same_thread=False`). File-level contention is handled
+    by WAL + busy_timeout. Single-user local scale; not a cluster design.
+18. **WS token in the query string.** Browsers cannot set headers on the
+    upgrade request, so the token rides in `?token=`. It is not logged (handler
+    logging is silenced), but any process with access to connection metadata
+    could see it. Accepted for a loopback-bound local service.
+19. **Dashboard verified over HTTP, not in a browser.** The dashboard is
+    exercised through the served static files and the REST/WS contract in
+    tests; a real browser render was not automated (no headless browser in the
+    audited toolchain). **Unverified** as a rendered UI.
+20. **Metrics pages mark availability honestly.** GPU/VRAM, RAM, and context
+    utilization are not exposed through the Backend API; the dashboard shows
+    "unavailable" instead of fabricating them (mission: no fake metrics).

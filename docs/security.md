@@ -1,4 +1,4 @@
-# APE v2.0 — Security Assessment
+# APE v2.1 — Security Assessment
 
 ## 1. Permission scope
 
@@ -17,23 +17,29 @@ Full execution permission **inside the designated project workspace** only:
 | Surface | Binding | Evidence |
 |---|---|---|
 | Strata gateway | `192.168.1.200:8080` (LAN) | audit §2.2 — **pre-existing Strata infrastructure**, not chosen by APE |
-| APE services | none — APE is a CLI/process, opens no listening ports | code: no server socket in the package |
+| APE Backend service | `127.0.0.1:8420` (loopback, v2.1) | `ape serve --host 127.0.0.1`; `--host` is the only widening knob and is an explicit operator decision |
 | APE outbound | only the configured Strata base URL | `StrataAdapter` — single `_request` path; no other HTTP client exists |
 
 APE does not widen Strata's exposure and configures no tunnel. Known gap
 (disclosed, not hidden): Strata itself binds the LAN interface; loopback
 connections to it are refused. Mitigation available to the operator: rebind
 Strata to `127.0.0.1` in its launch profile and set `APE_STRATA_URL=
-http://127.0.0.1:8080`. Until then, AC-23 holds for everything APE controls
-(no APE listener; outbound deny-by-default by code inspection).
+http://127.0.0.1:8080`. The Backend binds loopback by default; LAN exposure
+requires `--host 0.0.0.0` plus explicit authorization (AC-21/AC-23).
 
 ## 3. Authentication
 
+- **Backend API token (v2.1)**: `X-APE-Token` on every `/api/*` request and the
+  `/ws` upgrade (`?token=`). Generated `secrets.token_hex(16)` at first serve,
+  persisted at `<data_dir>/server.token`. `GET /api/health` is the only public
+  route; static assets are public but loopback-bound. The API does not trust a
+  request merely because it is local (ADR-010).
 - Strata API key: env `APE_STRATA_KEY` → config → key file fallback. Sent as
   `Authorization: Bearer` per request. Never logged: `inference_calls` stores
   tokens/latency/status only; events store command text and output tails.
 - No credentials in the repository: `data/.gitignore` excludes the data dir;
-  the key lives in `E:\strata_llm\api.txt` (outside both repos).
+  the key lives in `E:\strata_llm\api.txt` (outside both repos); the token
+  lives in the data dir.
 
 ## 4. Destructive operations
 
@@ -87,3 +93,8 @@ http://127.0.0.1:8080`. Until then, AC-23 holds for everything APE controls
 | Budget enforcement | scenarios 6–7 |
 | Evidence-gated completion | `TestVerificationEngine.*`, scenarios 11–14 |
 | Key never in logs | code inspection: no key in event payloads |
+| Backend token auth | `TestRest.test_auth_required`, `TestWebSocket.test_ws_handshake_requires_token` |
+| Loopback bind | `ApeServer` default `host="127.0.0.1"`; `--host` is the operator knob |
+| Single execution across interfaces | `TestControlAndRunner.test_second_project_start_conflict_409` |
+| Conflicting commands converge | `TestControlAndRunner.test_conflicting_start_and_pause_two_clients`, `TestOrchestratorControl` |
+| Command history visible to both | `command` events (`TestControlPlane`, `TestCliOverApi`) |

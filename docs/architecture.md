@@ -1,4 +1,4 @@
-# APE v2.0 — Architecture Diagrams
+# APE v2.1 — Architecture Diagrams
 
 ## 1. Component diagram
 
@@ -137,3 +137,41 @@ graph LR
     I -->|>2 same signature<br/>or unchanged diagnosis| J[BLOCKED]
     I -->|justified| K[RECOVERING -> RUNNING]
 ```
+
+## 5. Backend service layer (v2.1)
+
+```mermaid
+graph TB
+    DASH[Web Dashboard<br/>web/ static + fetch + WS]
+    CLI[CLI client mode<br/>ape project/logs/inference/status]
+
+    subgraph BACKEND[APE Backend service — independent process]
+        HTTP[REST + WS endpoint<br/>ThreadingHTTPServer 127.0.0.1<br/>X-APE-Token auth]
+        CTL[ControlPlane<br/>desired-state + command history]
+        RUN[Execution Runner<br/>one thread, own Store/Orchestrator]
+        BRK[Event Broker<br/>polls events table 0.5s]
+    end
+
+    subgraph CORE[APE core — v2.0 authority]
+        ORCH[Orchestrator<br/>samples control between tasks]
+        LOCK[Agent Lock]
+        RT[Sequential Agent Runtime]
+    end
+
+    DB[(SQLite ape.db<br/>+ control table)]
+
+    DASH --> HTTP
+    CLI --> HTTP
+    HTTP --> CTL --> DB
+    HTTP --> RUN --> ORCH
+    HTTP --> BRK -. events .-> DB
+    ORCH --> LOCK
+    ORCH --> RT
+    ORCH --> DB
+```
+
+Control semantics (rfc-v2.1 §6): `start`/`resume` set `desired=run` and arm
+the runner; `pause` checkpoints the current operation and stops scheduling;
+`stop` cancels between tasks leaving the task state recoverable. Commands are
+last-write-wins on `desired_state` with recorded generations; both interfaces
+see the same command history.

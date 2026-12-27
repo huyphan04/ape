@@ -1,4 +1,4 @@
-# APE v2.0 — Installation and Startup Guide
+# APE v2.1 — Installation and Startup Guide
 
 ## Requirements
 
@@ -31,11 +31,41 @@ Three sources, in precedence order:
 3. **Key file fallback**: if `APE_STRATA_KEY` is unset, the first `sk-strata-*`
    token found in `strata_key_file` is used.
 
-## Startup
+## Startup — Backend service (v2.1, primary path)
 
 ```powershell
 cd E:\job\ape
 
+# 1. verify the gateway
+python -m ape doctor
+
+# 2. start the Backend service (independent process; survives client closure)
+python -m ape serve --host 127.0.0.1 --port 8420
+# prints the URL and the API token (persisted at data\server.token)
+
+# 3. open the dashboard
+#   http://127.0.0.1:8420/  — first visit asks for the token
+
+# 4. create and drive a project through the API (CLI client mode)
+python -m ape --api-url http://127.0.0.1:8420 project create `
+  --name taskmaster --objective "<objective>" --workspace E:\job\ape\pilot
+python -m ape --api-url http://127.0.0.1:8420 project start taskmaster
+python -m ape --api-url http://127.0.0.1:8420 project status taskmaster
+python -m ape --api-url http://127.0.0.1:8420 project pause taskmaster
+python -m ape --api-url http://127.0.0.1:8420 project resume taskmaster
+python -m ape --api-url http://127.0.0.1:8420 project stop taskmaster
+python -m ape --api-url http://127.0.0.1:8420 logs taskmaster --limit 50
+python -m ape --api-url http://127.0.0.1:8420 inference health
+python -m ape --api-url http://127.0.0.1:8420 status
+```
+
+The config key `ape_server_url` (default `http://127.0.0.1:8420`) supplies the
+default API URL; `--api-url` overrides it. The token resolves from `APE_TOKEN`
+or `<data-dir>/server.token`.
+
+## Startup — direct mode (v2.0 operator fallback)
+
+```powershell
 # 1. verify the gateway
 python -m ape doctor
 
@@ -57,6 +87,22 @@ python -m ape events taskmaster --limit 30
 ```
 
 ## CLI reference
+
+### Backend API commands (client mode)
+
+| Command | Purpose |
+|---|---|
+| `ape serve [--host H] [--port P]` | Run the Backend service (REST + WS + dashboard) |
+| `ape token` | Print the Backend API token |
+| `ape status` | Service health (no project argument) |
+| `ape project create` | Intake a project through the API |
+| `ape project list` | List projects with task counts |
+| `ape project status <p>` | Project detail: tasks, control, usage, checkpoint |
+| `ape project start/pause/resume/stop <p>` | Control commands through the API |
+| `ape logs <p> [--task T] [--limit N] [--after ID]` | Event log through the API |
+| `ape inference health` | Gateway health through the Backend |
+
+### Direct commands (operator fallback)
 
 | Command | Purpose |
 |---|---|
@@ -91,10 +137,12 @@ cd E:\job\ape
 python -m unittest discover -s tests -v
 ```
 
-73 tests: unit (DAG, FSM, lock, engine, adapter, anti-recursion, anti-slop,
-verification), integration (intake, happy path, lifecycle), and the 14 required
-scenarios. The Strata adapter tests run against a fake in-process HTTP server
-speaking the verified protocol — no gateway required.
+Tests: unit (DAG, FSM, lock, engine, adapter, anti-recursion, anti-slop,
+verification), integration (intake, happy path, lifecycle), the 14 required
+scenarios, the control plane, and the Backend service (REST, auth, control,
+runner, WebSocket, CLI-over-API). The Strata adapter and server tests run
+against a fake in-process HTTP server speaking the verified protocol — no
+gateway required.
 
 ## Pilot (E2E)
 

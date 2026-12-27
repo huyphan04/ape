@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ape.agent import AgentRuntime
 from ape.antirecursion import RetryBudget
+from ape.control import ControlPlane
 from ape.antislop import quality_gate
 from ape.execeng import ExecutionEngine
 from ape.fsm import TaskState
@@ -23,13 +24,14 @@ from ape.verify import VerificationEngine
 
 class Orchestrator:
     def __init__(self, store: Store, policy: Policy, strata: StrataAdapter,
-                 data_dir: Path | str):
+                 data_dir: Path | str, control: ControlPlane | None = None):
         self.store = store
         self.policy = policy
         self.strata = strata
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.lock_path = self.data_dir / "agent.lock"
+        self.control = control if control is not None else ControlPlane(store)
 
     # ------------------------------------------------------------- helpers
     def engine_for(self, project: dict) -> ExecutionEngine:
@@ -78,6 +80,41 @@ class Orchestrator:
                 notes.append(f"resumed task {task['id']} from RECOVERING")
         return notes
 
+    # --------------------------------------------------------- control hooks
+    def _sample_control(self, project: dict) -> str:
+        """Sample the desired control state between tasks (rfc-v2.1 §6).
+
+        Returns the applied desired state ('' when nothing is pending).
+        Pause checkpoints the current operation; stop cancels between tasks
+        and leaves the in-flight task's state recoverable.
+        """
+        state = self.control.state(project["id"])
+        desired = state["desired_state"]
+        if desired not in ("paused", "stopped"):
+            return ""
+        pid = project["id"]
+        active = [t for t in self.store.list_tasks(pid)
+                  if t["status"] in (TaskState.RUNNING.value,
+                                      TaskState.RECOVERING.value,
+                                      TaskState.TESTING.value,
+                                      TaskState.REVIEWING.value,
+                                      TaskState.VERIFYING.value)]
+        cur = active[0] if active else None
+        if desired == "paused":
+            engine = self.engine_for(project)
+            commit = engine.head_commit() if cur else None
+            if cur:
+                self.store.add_checkpoint(pid, cur["id"], commit,
+                                           "pause checkpoint")
+            self.store.set_project_status(pid, "paused")
+        else:
+            self.store.set_project_status(pid, "stopped")
+        self.store.add_event(pid, cur["id"] if cur else None, "control_applied",
+                              {"desired": desired, "reason": state["reason"],
+                               "generation": state["generation"]})
+        self.control.idle(pid, f"applied {desired}")
+        return desired
+
     # ---------------------------------------------------------- main loop
     def run(self, project_id: str, max_tasks: int | None = None) -> dict:
         project = self.store.resolve_project(project_id)
@@ -86,12 +123,17 @@ class Orchestrator:
         lock = LockFile(self.lock_path, int(limits["lock_stale_s"]))
         recovery_notes = self.recover(project)
         executed = 0
+        control_applied = ""
         # resume interrupted work first (restart recovery)
         while True:
             active = [t for t in self.store.list_tasks(pid)
                       if t["status"] in (TaskState.RUNNING.value,
                                          TaskState.RECOVERING.value)]
             if not active:
+                break
+            applied = self._sample_control(project)
+            if applied:
+                control_applied = applied
                 break
             lock.acquire(active[0]["id"], active[0]["role"])
             try:
@@ -106,6 +148,10 @@ class Orchestrator:
                 break
             if max_tasks is not None and executed >= max_tasks:
                 break
+            applied = self._sample_control(project)
+            if applied:
+                control_applied = applied
+                break
             lock.acquire(task["id"], task["role"])
             try:
                 self._run_task(project, task, limits, lock)
@@ -114,10 +160,13 @@ class Orchestrator:
             executed += 1
             # heartbeat after each task
             lock_path_tmp = None  # lock released; heartbeat only matters while held
-        # final project gate
-        status = self._final_gate(project)
+        # final project gate (skipped when control applied: paused/stopped)
+        if control_applied:
+            status = self.store.get_project(pid)["status"]
+        else:
+            status = self._final_gate(project)
         return {"tasks_executed": executed, "recovery": recovery_notes,
-                "project_status": status}
+                "project_status": status, "control": control_applied}
 
     # ---------------------------------------------------------- task cycle
     def _run_task(self, project: dict, task: dict, limits: dict,

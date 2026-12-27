@@ -342,6 +342,26 @@ class Store:
             (pid, name, by))
         return self.get_counter(pid, name)
 
+    # ---------------------------------------------------------------- control
+    def control_state(self, pid: str) -> dict:
+        row = self.conn.execute("SELECT * FROM control WHERE project_id=?",
+                                (pid,)).fetchone()
+        if row:
+            return dict(row)
+        return {"project_id": pid, "desired_state": "idle", "generation": 0,
+                "reason": "", "updated_at": now()}
+
+    def set_control(self, pid: str, desired: str, generation: int,
+                    reason: str = "") -> dict:
+        self.execute(
+            "INSERT INTO control(project_id,desired_state,generation,reason,updated_at)"
+            " VALUES(?,?,?,?,?)"
+            " ON CONFLICT(project_id) DO UPDATE SET desired_state=excluded.desired_state,"
+            " generation=excluded.generation, reason=excluded.reason,"
+            " updated_at=excluded.updated_at",
+            (pid, desired, generation, reason, now()))
+        return self.control_state(pid)
+
     # --------------------------------------------------------- conversations
     def upsert_conversation(self, pid: str, external_id: str | None,
                             kind: str, resume_payload: dict | None = None) -> str:

@@ -1,4 +1,4 @@
-# APE v2.0 — Recovery Instructions
+# APE v2.1 — Recovery Instructions
 
 ## What survives what
 
@@ -7,12 +7,32 @@
 | Context/conversation reset | SQLite (`ape.db`) — all state |
 | Harness restart | SQLite + git checkpoints |
 | APE process crash | SQLite + git; stale lock reclaimed on next run |
+| Backend service crash/restart | SQLite + git; `ape serve` re-arms on the next control command; runner connections are rebuilt per start |
+| Browser closure mid-execution | Runner thread is server-owned; execution continues |
+| Terminal closure mid-execution | Same — CLI clients are request/response only |
 | Inference interrupted | Task stays RUNNING; next run resumes from checkpoint |
 | Strata gateway down | Explicit `GatewayUnavailable`; bounded retries; BLOCKED with reason |
 
 Conversation history is never the source of truth. Every resumable fact is a
 row: tasks, transitions, events, evidence, checkpoints, inference calls, error
-signatures, policy, counters, conversations.
+signatures, policy, counters, conversations, control desired-state.
+
+## Backend recovery (v2.1)
+
+1. **Restart the service**: `python -m ape serve`. The token persists in
+   `data\server.token`; clients keep working without reconfiguration.
+2. **Interrupted execution**: a project left `active` with tasks in
+   RUNNING/TESTING/REVIEWING/VERIFYING/RECOVERING is recovered on the next
+   `control start`/`resume` (the runner calls the existing `Orchestrator.recover()`:
+   stale lock reclaim + RECOVERING → RUNNING). The REST `recover` endpoint runs
+   it without starting execution:
+   `POST /api/projects/<id>/recover`.
+3. **Pending control state**: `control` rows persist desired-state commands.
+   A `pause`/`stop` recorded while the service was down applies on the next
+   `run()` sample; a `start`/`resume` re-arms the runner.
+4. **WebSocket reconnect**: clients refetch a REST snapshot (`/api/projects/<id>`,
+   `/events?after=<cursor>`) and reconnect; the broker cursor lives in the
+   `events` table, not in the socket.
 
 ## Manual recovery procedure
 
@@ -81,3 +101,7 @@ of it.
 - Scenario 9: context exhaustion — detected before inference, BLOCKED +
   checkpoint.
 - `TestConversationLifecycle`: handoff records + recovery from persisted state.
+- `TestControlAndRunner.test_recover_endpoint` / `test_runner_is_server_owned`:
+  backend recovery of an interrupted task and server-owned execution.
+- `TestWebSocket.test_ws_reconnect_catchup`: REST cursor catch-up after a
+  disconnect.
