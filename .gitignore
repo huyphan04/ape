@@ -1,0 +1,4 @@
+data/
+pilot/
+__pycache__/
+*.pyc
