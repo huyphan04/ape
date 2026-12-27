@@ -213,6 +213,9 @@ class AgentRuntime:
             try:
                 content = self.engine.read_file(str(action.payload["path"]), task_id=tid)
                 return f"--- {action.payload['path']} ({len(content)} chars) ---\n{content[-12000:]}", None
+            except FileNotFoundError:
+                return (f"FILE_NOT_FOUND: {action.payload['path']} does not exist "
+                        f"yet. Create it with write_file if it is needed.", None)
             except WorkspaceEscape as exc:
                 return f"WORKSPACE_ESCAPE: {exc}", failure_signature(task["role"], action)
         if action.kind == "write_file":
@@ -413,7 +416,15 @@ class AgentRuntime:
                     return CycleOutcome("stalled", f"policy-gate loop: {why}", cycles, why)
                 continue
 
-            result_text, fail_sig = self.execute(project, task, action, limits)
+            try:
+                result_text, fail_sig = self.execute(project, task, action, limits)
+            except Exception as exc:  # noqa: BLE001 — containment: an action
+                # error must never kill the orchestrator; the agent sees it.
+                self.store.add_event(pid, tid, "action_error",
+                                     {"action": action.kind,
+                                      "error": f"{type(exc).__name__}: {exc}"[:800]})
+                result_text = (f"[action error] {type(exc).__name__}: {exc}")
+                fail_sig = failure_signature(task["role"], action, str(exc))
             self.store.add_event(pid, tid, f"action:{action.kind}",
                                  {"summary": result_text[:600]})
 

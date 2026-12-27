@@ -164,6 +164,31 @@ class TestHappyPath(BaseOrchTest):
         self.assertGreaterEqual(len(cps), 1)
 
 
+class TestErrorContainment(BaseOrchTest):
+    """Pilot defect: read_file of a missing file raised FileNotFoundError
+    through the agent loop and killed the orchestrator mid-task."""
+
+    def test_missing_read_does_not_kill(self):
+        env = self.env()
+        orch = self.orch(env)
+        project = project_with_policy(orch, "demo", "obj", env["workspace"])
+        pid = project["id"]
+        self.server.queue(
+            {"action": "read_file", "path": "nope.txt"},
+            {"action": "run", "command": "git status --porcelain"},
+            {"action": "claim_complete", "summary": "ok"},
+        )
+        orch.run(pid)
+        store: Store = env["store"]
+        task = store.list_tasks(pid)[0]
+        self.assertEqual(task["status"], "COMPLETED")
+        events = store.recent_events(pid, task["id"], limit=100)
+        self.assertTrue(any(e["kind"] == "action:read_file"
+                            and "FILE_NOT_FOUND" in str(e["payload"])
+                            for e in events),
+                        "missing-file read must produce feedback, not a crash")
+
+
 class TestConversationLifecycle(BaseOrchTest):
     def test_handoff_and_recover(self):
         env = self.env()
