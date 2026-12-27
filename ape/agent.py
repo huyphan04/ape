@@ -26,7 +26,7 @@ KNOWN_ACTIONS = {"run", "read_file", "write_file", "decompose",
 FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 TOOL_CALL_RE = re.compile(
     r"<tool_call>\s*<function=(\w+)>(.*?)</function>\s*</tool_call>", re.S)
-PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.S)
+PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)(?:</parameter>|$)", re.S)
 
 
 def _extract_params(text: str) -> dict:
