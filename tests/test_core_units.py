@@ -180,5 +180,53 @@ class TestExecutionEngine(unittest.TestCase):
         self.assertFalse(r.ok)
 
 
+class TestActionProtocol(unittest.TestCase):
+    """parse_action robustness — discovered by the real pilot run: models emit
+    raw newlines inside JSON string values and trailing prose."""
+
+    def test_fenced(self):
+        from ape.agent import parse_action
+        a = parse_action('prefix\n```json\n{"action": "run", "command": "ls"}\n```')
+        self.assertEqual(a.kind, "run")
+
+    def test_bare(self):
+        from ape.agent import parse_action
+        a = parse_action('{"action": "noop"}')
+        self.assertEqual(a.kind, "noop")
+
+    def test_trailing_prose(self):
+        from ape.agent import parse_action
+        a = parse_action('{"action": "run", "command": "ls"}\n\nThat runs ls.')
+        self.assertEqual(a.kind, "run")
+
+    def test_raw_newlines_repaired(self):
+        from ape.agent import parse_action
+        reply = ('{"action": "write_file", "path": "a.go", "content": '
+                 '"line1\nline2\nline3"}')
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "write_file")
+        self.assertIn("line1\nline2", a.payload["content"])
+
+    def test_raw_tabs_repaired(self):
+        from ape.agent import parse_action
+        a = parse_action('{"action": "run", "command": "echo\tx"}')
+        self.assertEqual(a.payload["command"], "echo\tx")
+
+    def test_brace_in_string(self):
+        from ape.agent import parse_action
+        a = parse_action('{"action": "run", "command": "echo {hi}"} trailing')
+        self.assertEqual(a.payload["command"], "echo {hi}")
+
+    def test_unknown_action_kept(self):
+        from ape.agent import parse_action
+        a = parse_action('{"action": "spawn_agent", "name": "x"}')
+        self.assertEqual(a.kind, "spawn_agent")  # gate rejects, parser keeps
+
+    def test_no_json(self):
+        from ape.agent import ActionParseError, parse_action
+        with self.assertRaises(ActionParseError):
+            parse_action("<tool_call>\n<function=read_file>\n</tool_call>")
+
+
 if __name__ == "__main__":
     unittest.main()

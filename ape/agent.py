@@ -37,30 +37,103 @@ class Action:
     raw_text: str = ""
 
 
+def _extract_span(text: str) -> str | None:
+    """First `{` through its string-aware matching `}`."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start:i + 1]
+    return text[start:]  # unbalanced: take the rest
+
+
+def _repair_escapes(text: str) -> str:
+    """Escape raw control characters inside JSON strings.
+
+    The most common model failure: multi-line file content written with literal
+    newlines inside a JSON string value.
+    """
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for c in text:
+        if in_str:
+            if esc:
+                out.append(c)
+                esc = False
+            elif c == "\\":
+                out.append(c)
+                esc = True
+            elif c == '"':
+                in_str = False
+                out.append(c)
+            elif c == "\n":
+                out.append("\\n")
+            elif c == "\r":
+                pass
+            elif c == "\t":
+                out.append("\\t")
+            else:
+                out.append(c)
+        else:
+            if c == '"':
+                in_str = True
+            out.append(c)
+    return "".join(out)
+
+
 def parse_action(text: str) -> Action:
-    """Extract exactly one JSON action object from a model reply."""
+    """Extract exactly one JSON action object from a model reply.
+
+    Tolerates: fenced JSON, bare JSON, trailing prose, and raw control
+    characters inside string values (repaired). Unknown `action` values are
+    returned as-is so the structural gate can reject them explicitly.
+    """
     candidates: list[str] = []
     for m in FENCE_RE.finditer(text):
         candidates.append(m.group(1))
+    span = _extract_span(text)
+    if span:
+        candidates.append(span)
     stripped = text.strip()
     if stripped.startswith("{"):
         candidates.append(stripped)
-    # last-resort: last balanced-ish {...} span
-    brace = stripped.rfind("{")
-    if brace >= 0:
-        candidates.append(stripped[brace:])
+    seen: set[str] = set()
     for cand in candidates:
-        try:
-            obj = json.loads(cand)
-        except json.JSONDecodeError:
+        if cand in seen:
             continue
-        if isinstance(obj, dict) and "action" in obj:
-            kind = str(obj["action"])
-            if kind not in KNOWN_ACTIONS:
-                # structural anti-recursion: unknown/spawn/delegate actions are
-                # rejected here, never executed (AC-08).
+        seen.add(cand)
+        for attempt in (cand, _repair_escapes(cand)):
+            try:
+                obj = json.loads(attempt)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "action" in obj:
+                kind = str(obj["action"])
+                if kind not in KNOWN_ACTIONS:
+                    # structural anti-recursion: unknown/spawn/delegate actions
+                    # are rejected at the gate, never executed (AC-08).
+                    return Action(kind=kind, payload=obj, raw_text=text)
                 return Action(kind=kind, payload=obj, raw_text=text)
-            return Action(kind=kind, payload=obj, raw_text=text)
     raise ActionParseError(f"no JSON action found in reply "
                            f"({len(text)} chars): {text[:300]!r}")
 

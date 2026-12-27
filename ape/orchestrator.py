@@ -300,6 +300,7 @@ class Orchestrator:
     # ----------------------------------------------------------- final gate
     def _final_gate(self, project: dict) -> str:
         pid = project["id"]
+        self.store.refresh_ready(pid)
         tasks = self.store.list_tasks(pid)
         mandatory = [t for t in tasks if t["mandatory"]]
         incomplete = [t for t in mandatory if t["status"] != TaskState.COMPLETED.value]
@@ -324,9 +325,11 @@ class Orchestrator:
             self.store.set_project_status(pid, "blocked")
             return "blocked (project tests failed)"
         blocked = [t for t in incomplete if t["status"] == TaskState.BLOCKED.value]
+        # after refresh_ready, any remaining PENDING task has unsatisfied deps
+        # (failed/blocked parents) -> not runnable
         runnable = [t for t in tasks if t["status"] in
-                    (TaskState.PENDING.value, TaskState.READY.value,
-                     TaskState.RUNNING.value, TaskState.RECOVERING.value)]
+                    (TaskState.READY.value, TaskState.RUNNING.value,
+                     TaskState.RECOVERING.value)]
         if not runnable:
             # tasks remain but nothing is eligible to run (budget exhaustion,
             # failed tasks awaiting human intervention, or all blocked)
