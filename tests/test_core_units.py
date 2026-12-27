@@ -228,5 +228,61 @@ class TestActionProtocol(unittest.TestCase):
             parse_action("<tool_call>\n<function=read_file>\n</tool_call>")
 
 
+class TestToolCallNormalization(unittest.TestCase):
+    """Strata native tool-call markup normalized at the protocol boundary
+    (pilot defect: the model kept emitting <tool_call>from training)."""
+
+    def test_read_file_tool_call(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=read_file>\n"
+                 "<parameter=path>\ninternal/task/task.go\n</parameter>\n"
+                 "</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "read_file")
+        self.assertEqual(a.payload["path"], "internal/task/task.go")
+
+    def test_run_tool_call(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=run>\n<parameter=command>\n"
+                 "go build ./...\n</parameter>\n</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "run")
+        self.assertEqual(a.payload["command"], "go build ./...")
+
+    def test_nested_action_run_command(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=action>\n<parameter=run>\n"
+                 "<parameter=command>\ntype internal\\task\\task.go\n"
+                 "</parameter>\n</parameter>\n</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "run")
+        self.assertIn("type", a.payload["command"])
+
+    def test_write_file_tool_call(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=write_file>\n<parameter=path>\n"
+                 "main.go\n</parameter>\n<parameter=content>\npackage main\n"
+                 "</parameter>\n</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "write_file")
+        self.assertEqual(a.payload["path"], "main.go")
+        self.assertIn("package main", a.payload["content"])
+
+    def test_claim_complete_tool_call(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=claim_complete>\n<parameter=summary>\n"
+                 "all done\n</parameter>\n</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "claim_complete")
+        self.assertEqual(a.payload["summary"], "all done")
+
+    def test_unknown_tool_call_rejected_by_vocabulary(self):
+        from ape.agent import parse_action
+        reply = ("<tool_call>\n<function=spawn_agent>\n<parameter=name>\n"
+                 "x\n</parameter>\n</function>\n</tool_call>")
+        a = parse_action(reply)
+        self.assertEqual(a.kind, "spawn_agent")  # gate rejects, parser keeps
+
+
 if __name__ == "__main__":
     unittest.main()

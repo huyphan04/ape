@@ -21,9 +21,64 @@ from ape.roles import build_user_context, system_prompt
 from ape.strata import GatewayError, StrataAdapter
 
 KNOWN_ACTIONS = {"run", "read_file", "write_file", "decompose",
-                 "claim_complete", "block", "noop"}
+                "claim_complete", "block", "noop"}
 
 FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+TOOL_CALL_RE = re.compile(
+    r"<tool_call>\s*<function=(\w+)>(.*?)</function>\s*</tool_call>", re.S)
+PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.S)
+
+
+def _extract_params(text: str) -> dict:
+    """Extract <parameter=name>value</parameter> pairs, flattening nesting."""
+    params: dict = {}
+    for m in PARAM_RE.finditer(text):
+        name, val = m.group(1), m.group(2).strip()
+        if "<parameter=" in val:
+            params.update(_extract_params(val))
+        else:
+            params[name] = val
+    return params
+
+
+def _tool_call_to_action(func: str, body: str) -> dict | None:
+    """Normalize Strata's native tool-call markup into an APE action.
+
+    The model (qwen4 family) emits <tool_call><function=...><parameter=...>
+    markup from its training format. This is response normalization at the
+    protocol boundary — the same vocabulary, one representation.
+    """
+    name = func.lower()
+    params = _extract_params(body)
+    if "command" in params:
+        action = {"action": "run", "command": params["command"]}
+        if "timeout_s" in params:
+            try:
+                action["timeout_s"] = float(params["timeout_s"])
+            except ValueError:
+                pass
+        return action
+    if "content" in params and "path" in params:
+        return {"action": "write_file", "path": params["path"],
+                "content": params["content"]}
+    if "path" in params:
+        return {"action": "read_file", "path": params["path"]}
+    if name in ("claim_complete", "complete", "done", "finish"):
+        return {"action": "claim_complete",
+                "summary": params.get("summary") or body.strip()[:500]}
+    if name in ("block", "blocked"):
+        return {"action": "block",
+                "reason": params.get("reason") or body.strip()[:500]}
+    if name in ("noop", "idle", "wait"):
+        return {"action": "noop"}
+    if name == "decompose":
+        raw = params.get("tasks", "")
+        try:
+            tasks = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return {"action": "decompose", "tasks": tasks}
+    return None  # unknown function -> falls through to vocabulary rejection
 
 
 class ActionParseError(Exception):
@@ -117,6 +172,16 @@ def parse_action(text: str) -> Action:
     stripped = text.strip()
     if stripped.startswith("{"):
         candidates.append(stripped)
+    # Strata native tool-call markup: normalize before JSON parsing.
+    if "<tool_call>" in text:
+        m = TOOL_CALL_RE.search(text)
+        if m:
+            normalized = _tool_call_to_action(m.group(1), m.group(2))
+            if normalized is not None:
+                return Action(kind=str(normalized["action"]), payload=normalized,
+                              raw_text=text)
+            return Action(kind=m.group(1), payload={"tool_call": m.group(0)[:500]},
+                          raw_text=text)
     seen: set[str] = set()
     for cand in candidates:
         if cand in seen:
