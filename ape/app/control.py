@@ -14,7 +14,7 @@ Desired states:
 
 from __future__ import annotations
 
-from ape.store import Store
+from ape.domain.ports import ProjectStore
 
 COMMAND_TO_DESIRED = {"start": "run", "resume": "run",
                       "pause": "paused", "stop": "stopped"}
@@ -22,7 +22,7 @@ DESIRED_STATES = ("idle", "run", "paused", "stopped")
 
 
 class ControlPlane:
-    def __init__(self, store: Store):
+    def __init__(self, store: ProjectStore):
         self.store = store
 
     # -------------------------------------------------------------- queries

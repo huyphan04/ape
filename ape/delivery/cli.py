@@ -9,14 +9,15 @@ import time
 from pathlib import Path
 
 from ape import __version__
-from ape.client import ApiClient, ApiError
-from ape.convlifecycle import ConversationLifecycle
-from ape.intake import create_project
-from ape.lockfile import LockFile
-from ape.orchestrator import Orchestrator
-from ape.policy import DATA_DIR, Policy, load_config, strata_api_key
-from ape.store import Store
-from ape.strata import StrataAdapter
+from ape.delivery.client import ApiClient, ApiError
+from ape.app.convlifecycle import ConversationLifecycle
+from ape.app.intake import create_project
+from ape.infra.execeng import ExecutionEngine
+from ape.infra.lockfile import LockFile
+from ape.app.orchestrator import Orchestrator
+from ape.domain.policy import DATA_DIR, Policy, load_config, strata_api_key
+from ape.infra.store import Store
+from ape.infra.strata import StrataAdapter
 
 
 def open_store(args) -> Store:
@@ -36,7 +37,8 @@ def make_orchestrator(args) -> Orchestrator:
     data_dir = Path(args.data_dir) if getattr(args, "data_dir", None) else DATA_DIR
     policy = Policy(store)
     strata = build_strata(args, store)
-    return Orchestrator(store, policy, strata, data_dir)
+    return Orchestrator(store, policy, strata, data_dir,
+                        make_engine=ExecutionEngine, make_lock=LockFile)
 
 
 def api_client(args) -> ApiClient:
@@ -52,7 +54,8 @@ def cmd_init(args) -> int:
     project = create_project(store, policy, args.name, args.objective,
                              args.workspace,
                              requirements=args.req or None,
-                             acceptance=args.acc or None)
+                             acceptance=args.acc or None,
+                             make_engine=ExecutionEngine)
     print(f"project {project['id']} created")
     print(f"  workspace: {project['workspace']}")
     print(f"  status: {project['status']}")
@@ -164,7 +167,7 @@ def cmd_verify(args) -> int:
     store = open_store(args)
     orch = make_orchestrator(args)
     project = store.resolve_project(args.project)
-    from ape.verify import VerificationEngine
+    from ape.app.verify import VerificationEngine
     engine = orch.engine_for(project)
     vengine = VerificationEngine(store, engine)
     result = vengine.verify_task(project, {"id": "PROJECT", "role": "verifier",
@@ -199,7 +202,7 @@ def cmd_service_status(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    from ape.server import ApeServer
+    from ape.delivery.server import ApeServer
     data_dir = Path(args.data_dir) if args.data_dir else DATA_DIR
     server = ApeServer(data_dir, host=args.host, port=args.port)
     server.serve()

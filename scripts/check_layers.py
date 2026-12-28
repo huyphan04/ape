@@ -76,9 +76,17 @@ def ape_import_targets(node: ast.AST) -> list[tuple[int, str]]:
         segs = (node.module or "").split(".")
         if segs[0] == "ape":
             if len(segs) > 1:
-                out.append((node.lineno, segs[1]))
+                if segs[1] in ("domain", "app", "infra", "delivery"):
+                    if len(segs) > 2:
+                        out.append((node.lineno, segs[2]))
+                    else:
+                        # from ape.domain import dag: the module is an alias
+                        for alias in node.names:
+                            out.append((node.lineno, alias.name))
+                else:
+                    out.append((node.lineno, segs[1]))
             else:
-                # from ape import dag: resolve each imported name that is a module
+                # from ape.domain import dag: resolve each imported name that is a module
                 for alias in node.names:
                     if classify(alias.name) != "unknown":
                         out.append((node.lineno, alias.name))

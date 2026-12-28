@@ -10,10 +10,10 @@ from pathlib import Path
 
 from helpers import FakeStrataServer, make_env, make_orchestrator, project_with_policy
 
-from ape.convlifecycle import ConversationLifecycle
-from ape.intake import create_project, detect_toolchain
-from ape.lockfile import LockFile
-from ape.store import Store
+from ape.app.convlifecycle import ConversationLifecycle
+from ape.app.intake import create_project, detect_toolchain
+from ape.infra.lockfile import LockFile
+from ape.infra.store import Store
 
 
 class BaseOrchTest(unittest.TestCase):

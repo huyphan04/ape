@@ -8,8 +8,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ape import db as dbmod
-from ape.fsm import LEGAL_TRANSITIONS, TaskState, is_legal, task_state
+from ape.infra import db as dbmod
+from ape.domain.fsm import LEGAL_TRANSITIONS, TaskState, is_legal, task_state
 
 
 def now() -> str:

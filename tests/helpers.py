@@ -14,13 +14,13 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from ape.agent import Action  # noqa: E402
-from ape.execeng import ExecutionEngine  # noqa: E402
-from ape.lockfile import LockFile  # noqa: E402
-from ape.orchestrator import Orchestrator  # noqa: E402
-from ape.policy import Policy  # noqa: E402
-from ape.store import Store  # noqa: E402
-from ape.strata import StrataAdapter  # noqa: E402
+from ape.app.agent import Action  # noqa: E402
+from ape.infra.execeng import ExecutionEngine  # noqa: E402
+from ape.infra.lockfile import LockFile  # noqa: E402
+from ape.app.orchestrator import Orchestrator  # noqa: E402
+from ape.domain.policy import DEFAULTS, Policy  # noqa: E402
+from ape.infra.store import Store  # noqa: E402
+from ape.infra.strata import StrataAdapter  # noqa: E402
 
 
 def git(args: str, cwd: Path) -> None:
@@ -166,7 +166,8 @@ def make_orchestrator(env: dict, server: FakeStrataServer | None = None,
     adapter = StrataAdapter(url, api_key="sk-test", timeout_s=30)
     for k, v in policy_overrides.items():
         policy.set_limit("seed", k, v)  # temp; real snapshot happens per project
-    orch = Orchestrator(store, policy, adapter, env["data_dir"])
+    orch = Orchestrator(store, policy, adapter, env["data_dir"],
+                        make_engine=ExecutionEngine, make_lock=LockFile)
     # apply overrides to every existing project
     for proj in store.list_projects():
         for k, v in policy_overrides.items():
@@ -177,10 +178,11 @@ def make_orchestrator(env: dict, server: FakeStrataServer | None = None,
 
 def project_with_policy(orch: Orchestrator, name: str, objective: str,
                         workspace: Path, **overrides) -> dict:
-    from ape.intake import create_project
+    from ape.app.intake import create_project
     pid_seed = f"seed-{name}"
-    limits = {**__import__("ape.policy", fromlist=["DEFAULTS"]).DEFAULTS, **overrides}
-    project = create_project(orch.store, orch.policy, name, objective, str(workspace))
+    limits = {**DEFAULTS, **overrides}
+    project = create_project(orch.store, orch.policy, name, objective,
+                              str(workspace), make_engine=ExecutionEngine)
     orch.policy.store.snapshot_policy(project["id"], limits)
     return project
 

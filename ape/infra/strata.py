@@ -12,31 +12,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
 
-
-class GatewayError(Exception):
-    """Strata returned an error / bad payload."""
-
-
-class GatewayUnavailable(GatewayError):
-    """Health/model endpoint unreachable or not reporting loaded."""
-
-
-class GatewayTimeout(GatewayError):
-    """Request exceeded its timeout (also used for cancellation)."""
-
-
-@dataclass
-class InferenceResult:
-    content: str
-    reasoning: str = ""
-    finish_reason: str = ""
-    model: str = ""
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    latency_ms: int = 0
-    raw: dict = field(default_factory=dict)
+from ape.domain.ports import (GatewayError, GatewayTimeout,
+                              GatewayUnavailable, InferenceResult)
 
 
 class StrataAdapter:

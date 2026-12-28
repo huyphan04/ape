@@ -22,12 +22,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ape import __version__
-from ape.control import ControlPlane
-from ape.intake import create_project
-from ape.orchestrator import Orchestrator
-from ape.policy import DATA_DIR, Policy, load_config, strata_api_key
-from ape.store import Store
-from ape.strata import StrataAdapter
+from ape.app.control import ControlPlane
+from ape.app.intake import create_project
+from ape.app.orchestrator import Orchestrator
+from ape.app.runner import ExecutionRunner, RunnerBusy
+from ape.domain.policy import DATA_DIR, Policy, load_config, strata_api_key
+from ape.infra.execeng import ExecutionEngine
+from ape.infra.lockfile import LockFile
+from ape.infra.store import Store
+from ape.infra.strata import StrataAdapter
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TOKEN_FILE = "server.token"
@@ -185,100 +188,6 @@ class EventBroker:
         self.store.close()
 
 
-# ------------------------------------------------------------------- runner
-class RunnerBusy(Exception):
-    def __init__(self, pid: str):
-        super().__init__(f"execution already active for {pid}")
-        self.pid = pid
-
-
-class ExecutionRunner:
-    """One execution thread at a time (rfc-v2.1 §10).
-
-    The runner builds its own Store/Orchestrator connections (the API keeps a
-    separate read connection), so a running project survives browser and
-    terminal closure and the service can be restarted onto persisted state.
-    """
-
-    def __init__(self, server: "ApeServer"):
-        self.server = server
-        self._lock = threading.Lock()
-        self._pid: str | None = None
-        self._thread: threading.Thread | None = None
-        self._result: dict | None = None
-        self._orch: Orchestrator | None = None
-
-    @property
-    def active_pid(self) -> str | None:
-        with self._lock:
-            if self._thread and self._thread.is_alive():
-                return self._pid
-            return None
-
-    def start(self, pid: str) -> None:
-        with self._lock:
-            if self._thread and self._thread.is_alive():
-                if self._pid == pid:
-                    return  # already running this project
-                raise RunnerBusy(self._pid or "")
-        orch = self.server.build_orchestrator()
-        thread = threading.Thread(target=self._run, args=(orch, pid),
-                                   daemon=True)
-        with self._lock:
-            self._pid = pid
-            self._thread = thread
-            self._result = None
-            self._orch = orch
-        thread.start()
-
-    def _run(self, orch: Orchestrator, pid: str) -> None:
-        try:
-            result = orch.run(pid)
-        except Exception as exc:  # recorded in events by the orchestrator
-            result = {"error": f"{type(exc).__name__}: {exc}"}
-        with self._lock:
-            self._result = result
-        orch.store.add_event(pid, None, "run_finished", {
-            "result": {k: v for k, v in result.items() if k != "recovery"}
-            if isinstance(result, dict) else str(result)})
-
-    def wait(self, timeout_s: float = 30.0) -> bool:
-        with self._lock:
-            thread = self._thread
-        if thread is None:
-            return True
-        thread.join(timeout=timeout_s)
-        return not thread.is_alive()
-
-    def shutdown(self, timeout_s: float = 5.0) -> None:
-        with self._lock:
-            thread = self._thread
-        if thread and thread.is_alive():
-            self.server.control.command(self._pid or "", "stop",
-                                         source="service-shutdown")
-            thread.join(timeout=timeout_s)
-
-    def close(self) -> None:
-        """Shutdown the execution thread and close its store connection."""
-        with self._lock:
-            thread = self._thread
-            orch = self._orch
-        if thread and thread.is_alive():
-            pid = self._pid
-            if pid:
-                try:
-                    self.server.control.command(pid, "stop",
-                                                source="service-shutdown")
-                except Exception:
-                    pass
-            thread.join(timeout=5.0)
-        if orch is not None:
-            try:
-                orch.store.close()
-            except Exception:
-                pass
-
-
 # ------------------------------------------------------------------- server
 class ApeServer:
     def __init__(self, data_dir: Path | str = DATA_DIR, *,
@@ -324,7 +233,9 @@ class ApeServer:
         store = Store(self.data_dir / "ape.db")
         policy = Policy(store)
         return Orchestrator(store, policy, self.strata(), self.data_dir,
-                             control=ControlPlane(store))
+                              control=ControlPlane(store),
+                              make_engine=ExecutionEngine,
+                              make_lock=LockFile)
 
     # -------------------------------------------------------------- serve
     def serve(self) -> None:
@@ -350,7 +261,7 @@ class ApeServer:
 
     # ------------------------------------------------------------ git views
     def git_view(self, project: dict, view: str) -> dict:
-        from ape.execeng import ExecutionEngine
+        from ape.infra.execeng import ExecutionEngine
         engine = ExecutionEngine(project["workspace"])  # no recorder: read-only
         if view == "status":
             return {"view": view, "status": engine.status_porcelain()}
@@ -535,7 +446,7 @@ class ApeHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"projects": projects})
 
     def route_project_create(self) -> None:
-        from ape.policy import DEFAULTS
+        from ape.domain.policy import DEFAULTS
         body = self._read_body()
         name = str(body.get("name", "")).strip()
         objective = str(body.get("objective", "")).strip()
@@ -549,7 +460,8 @@ class ApeHandler(BaseHTTPRequestHandler):
             project = create_project(self.ape.store, Policy(self.ape.store),
                                        name, objective, workspace,
                                        requirements=body.get("requirements") or None,
-                                       acceptance=body.get("acceptance") or None)
+                                       acceptance=body.get("acceptance") or None,
+                                       make_engine=ExecutionEngine)
         except Exception as exc:
             return self._error(422, "intake failed", str(exc))
         self._send_json(201, project)
@@ -611,7 +523,7 @@ class ApeHandler(BaseHTTPRequestHandler):
         if sub == "inference":
             return self._send_json(200, self.ape.store.inference_usage(pid))
         if sub == "policy":
-            from ape.policy import DEFAULTS
+            from ape.domain.policy import DEFAULTS
             limits = {**DEFAULTS, **self.ape.store.get_policy(pid)}
             return self._send_json(200, {"policy": limits})
         if sub == "control":
@@ -668,7 +580,7 @@ class ApeHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"recovered": notes})
 
     def route_policy_put(self, project: dict, body: dict) -> None:
-        from ape.policy import DEFAULTS
+        from ape.domain.policy import DEFAULTS
         pid = project["id"]
         applied = {}
         for key, value in body.items():

@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 
-from ape.server import ApeServer  # noqa: E402
+from ape.delivery.server import ApeServer  # noqa: E402
 
 out = []
 out.append(f"compile: ape/server.py {ApeServer.__module__}")

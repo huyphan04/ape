@@ -1,0 +1,1 @@
+"""Domain layer: rules, entities, and port protocols (ADR-011 §2)."""

@@ -1,7 +1,7 @@
 """Unblock the scaffold task after the parser fix."""
 import sys
 sys.path.insert(0, r"E:\job\ape")
-from ape.store import Store
+from ape.infra.store import Store
 
 s = Store(r"E:\job\ape\data\ape.db")
 t = s.get_task("T-d80c010dfb")

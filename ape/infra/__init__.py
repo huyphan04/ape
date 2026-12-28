@@ -1,0 +1,1 @@
+"""Infra layer: adapters implementing the domain ports (ADR-011 §2)."""

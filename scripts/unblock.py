@@ -4,7 +4,7 @@ Usage: python scripts/unblock.py <task-id>
 """
 import sys
 sys.path.insert(0, r"E:\job\ape")
-from ape.store import Store
+from ape.infra.store import Store
 
 tid = sys.argv[1]
 s = Store(r"E:\job\ape\data\ape.db")

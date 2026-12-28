@@ -22,14 +22,14 @@ from pathlib import Path
 
 from helpers import FakeStrataServer, make_env
 
-from ape import cli as apicli
-from ape.client import ApiClient
-from ape.control import ControlPlane
-from ape.fsm import TaskState
-from ape.intake import create_project
-from ape.policy import DEFAULTS, Policy
-from ape.server import ApeServer, decode_frame
-from ape.store import Store
+from ape.delivery import cli as apicli
+from ape.delivery.client import ApiClient
+from ape.app.control import ControlPlane
+from ape.domain.fsm import TaskState
+from ape.app.intake import create_project
+from ape.domain.policy import DEFAULTS, Policy
+from ape.delivery.server import ApeServer, decode_frame
+from ape.infra.store import Store
 
 
 def wait_for(fn, timeout: float = 20.0, interval: float = 0.15):

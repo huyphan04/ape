@@ -8,13 +8,13 @@ from pathlib import Path
 
 from helpers import git, make_env
 
-from ape import antislop
-from ape.antirecursion import (NoProgressTracker, RetryBudget,
+from ape.app import antislop
+from ape.domain.antirecursion import (NoProgressTracker, RetryBudget,
                                action_fingerprint, failure_signature)
-from ape.execeng import ExecutionEngine
-from ape.policy import Policy
-from ape.store import Store
-from ape.verify import VerificationEngine
+from ape.infra.execeng import ExecutionEngine
+from ape.domain.policy import Policy
+from ape.infra.store import Store
+from ape.app.verify import VerificationEngine
 
 
 class TestFailureSignature(unittest.TestCase):

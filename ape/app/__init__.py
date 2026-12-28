@@ -1,0 +1,1 @@
+"""App layer: use cases — orchestration, agent runtime, intake, control."""

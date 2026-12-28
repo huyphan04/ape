@@ -8,23 +8,25 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Callable
 
-from ape.agent import AgentRuntime
-from ape.antirecursion import RetryBudget
-from ape.control import ControlPlane
-from ape.antislop import quality_gate
-from ape.execeng import ExecutionEngine
-from ape.fsm import TaskState
-from ape.lockfile import LockFile
-from ape.policy import Policy
-from ape.strata import StrataAdapter
-from ape.store import Store
-from ape.verify import VerificationEngine
+from ape.app.agent import AgentRuntime
+from ape.app.control import ControlPlane
+from ape.app.antislop import quality_gate
+from ape.app.verify import VerificationEngine
+from ape.domain.antirecursion import RetryBudget
+from ape.domain.fsm import TaskState
+from ape.domain.policy import Policy
+from ape.domain.ports import (AgentLock, ExecutionBackend,
+                               InferenceGateway, ProjectStore)
 
 
 class Orchestrator:
-    def __init__(self, store: Store, policy: Policy, strata: StrataAdapter,
-                 data_dir: Path | str, control: ControlPlane | None = None):
+    def __init__(self, store: ProjectStore, policy: Policy,
+                 strata: InferenceGateway, data_dir: Path | str,
+                 control: ControlPlane | None = None, *,
+                 make_engine: Callable[..., ExecutionBackend] | None = None,
+                 make_lock: Callable[..., AgentLock] | None = None):
         self.store = store
         self.policy = policy
         self.strata = strata
@@ -32,20 +34,29 @@ class Orchestrator:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.lock_path = self.data_dir / "agent.lock"
         self.control = control if control is not None else ControlPlane(store)
+        self._make_engine = make_engine
+        self._make_lock = make_lock
 
     # ------------------------------------------------------------- helpers
-    def engine_for(self, project: dict) -> ExecutionEngine:
+    def _lock(self, limits: dict) -> AgentLock:
+        if self._make_lock is None:
+            raise RuntimeError("orchestrator: no lock factory injected")
+        return self._make_lock(self.lock_path, int(limits["lock_stale_s"]))
+
+    def engine_for(self, project: dict) -> ExecutionBackend:
         pid = project["id"]
 
         def recorder(kind: str, task_id: str | None, payload: dict) -> None:
             self.store.add_event(pid, task_id, kind, payload)
 
-        return ExecutionEngine(project["workspace"], recorder=recorder)
+        if self._make_engine is None:
+            raise RuntimeError("orchestrator: no engine factory injected")
+        return self._make_engine(project["workspace"], recorder=recorder)
 
     def project_test_command(self, project: dict, task: dict | None) -> str | None:
         if task and task.get("test_command"):
             return task["test_command"]
-        from ape.intake import detect_test_command, detect_toolchain
+        from ape.app.intake import detect_test_command, detect_toolchain
         ws = Path(project["workspace"])
         return detect_test_command(ws, detect_toolchain(ws))
 
@@ -55,12 +66,12 @@ class Orchestrator:
         pid = project["id"]
         notes: list[str] = []
         limits = self.policy.limits(pid)
-        lock = LockFile(self.lock_path, int(limits["lock_stale_s"]))
+        lock = self._lock(limits)
         info = lock.read()
         if info:
             if lock.is_stale(info):
                 self.store.add_event(pid, None, "lock_reclaimed",
-                                     {"stale_lock": info})
+                                      {"stale_lock": info})
                 lock.release()
                 notes.append("reclaimed stale agent lock")
         for task in self.store.list_tasks(pid):
@@ -72,7 +83,7 @@ class Orchestrator:
                 self.store.transition(task["id"], TaskState.RUNNING,
                                       "resumed from checkpoint")
                 self.store.add_event(pid, task["id"], "recovered",
-                                     {"was": status})
+                                      {"was": status})
                 notes.append(f"recovered task {task['id']} (was {status})")
             elif status == "RECOVERING":
                 self.store.transition(task["id"], TaskState.RUNNING,
@@ -120,7 +131,7 @@ class Orchestrator:
         project = self.store.resolve_project(project_id)
         pid = project["id"]
         limits = self.policy.limits(pid)
-        lock = LockFile(self.lock_path, int(limits["lock_stale_s"]))
+        lock = self._lock(limits)
         recovery_notes = self.recover(project)
         executed = 0
         control_applied = ""
@@ -128,7 +139,7 @@ class Orchestrator:
         while True:
             active = [t for t in self.store.list_tasks(pid)
                       if t["status"] in (TaskState.RUNNING.value,
-                                         TaskState.RECOVERING.value)]
+                                          TaskState.RECOVERING.value)]
             if not active:
                 break
             applied = self._sample_control(project)
@@ -170,7 +181,7 @@ class Orchestrator:
 
     # ---------------------------------------------------------- task cycle
     def _run_task(self, project: dict, task: dict, limits: dict,
-                  lock: LockFile) -> None:
+                  lock: AgentLock) -> None:
         pid, tid = project["id"], task["id"]
         engine = self.engine_for(project)
         agent = AgentRuntime(self.store, self.strata, engine, self.policy)
@@ -252,13 +263,13 @@ class Orchestrator:
             self.store.transition(tid, TaskState.BLOCKED,
                                   f"retry exhausted: {why}")
             self.store.add_event(pid, tid, "blocked", {"why": why,
-                                                       "diagnosis": diagnosis})
+                                                        "diagnosis": diagnosis})
             return
 
     # --------------------------------------------------- completion pipeline
     def _completion_pipeline(self, project: dict, task: dict,
-                             engine: ExecutionEngine,
-                             base_commit: str | None) -> bool:
+                              engine: ExecutionBackend,
+                              base_commit: str | None) -> bool:
         """TESTING -> REVIEWING -> VERIFYING. Returns True when COMPLETED."""
         pid, tid = project["id"], task["id"]
         # --- TESTING
@@ -277,7 +288,7 @@ class Orchestrator:
             "stdout_tail": (result.stdout[-1500:] if result else ""),
             "stderr_tail": (result.stderr[-800:] if result else "")})
         self.store.add_event(pid, tid, "testing_done", {"passed": passed,
-                                                        "summary": summary})
+                                                         "summary": summary})
         if not passed:
             self.store.transition(tid, TaskState.FAILED, "tests failed at completion")
             return False
@@ -288,7 +299,7 @@ class Orchestrator:
         diff_stat = ""
         if base_commit:
             stat = engine.run(f"git diff --stat {base_commit}..HEAD", task_id=tid,
-                              timeout_s=60, internal=True)
+                               timeout_s=60, internal=True)
             diff_stat = stat.stdout[-2000:] if stat.ok else ""
         report = quality_gate(Path(project["workspace"]), changed, diff_stat, task)
         self.store.add_evidence(pid, tid, "review", report.passed,
@@ -297,8 +308,8 @@ class Orchestrator:
         self.store.add_event(pid, tid, "review_done", report.as_dict())
         if not report.passed:
             self.store.transition(tid, TaskState.FAILED,
-                                  "quality gate errors: " +
-                                  "; ".join(f.detail for f in report.errors[:3]))
+                                   "quality gate errors: " +
+                                   "; ".join(f.detail for f in report.errors[:3]))
             return False
 
         # --- VERIFYING
@@ -306,19 +317,19 @@ class Orchestrator:
         verifier = VerificationEngine(self.store, engine)
         vresult = verifier.verify_task(project, self.store.get_task(tid))
         self.store.add_event(pid, tid, "verification_done",
-                             {"passed": vresult.passed, "checks": vresult.checks})
+                              {"passed": vresult.passed, "checks": vresult.checks})
         if vresult.passed:
             self.store.transition(tid, TaskState.COMPLETED,
-                                  "verification evidence present and passing")
+                                   "verification evidence present and passing")
             commit = engine.commit_all(f"ape: complete task {tid}", task_id=tid,
-                                       internal=True)
+                                        internal=True)
             self.store.add_checkpoint(pid, tid, commit, "completed")
             return True
         self.store.transition(tid, TaskState.FAILED, "verification failed")
         return False
 
-    def _changed_since(self, engine: ExecutionEngine,
-                       base_commit: str | None) -> list[str]:
+    def _changed_since(self, engine: ExecutionBackend,
+                        base_commit: str | None) -> list[str]:
         if base_commit:
             result = engine.run(f"git diff --name-only {base_commit}", timeout_s=60,
                                 internal=True)
@@ -327,7 +338,7 @@ class Orchestrator:
             files = []
         untracked = [f for f in engine.changed_files()
                      if engine.run(f"git ls-files --error-unmatch \"{f}\"",
-                                   timeout_s=15, internal=True).exit_code != 0]
+                                    timeout_s=15, internal=True).exit_code != 0]
         seen = set(files)
         return files + [f for f in untracked if f not in seen]
 
@@ -337,14 +348,14 @@ class Orchestrator:
         last_error = ""
         for ev in reversed(events):
             if ev["kind"] in ("gateway_error", "parse_error", "no_progress",
-                              "action_rejected", "testing_done"):
+                               "action_rejected", "testing_done"):
                 payload = ev["payload"]
                 last_error = str(payload.get("error") or payload.get("summary")
-                                 or payload.get("reason") or "")[:300]
+                                  or payload.get("reason") or "")[:300]
                 if last_error:
                     break
         return (f"outcome={outcome.outcome}; detail={outcome.detail[:200]}; "
-                f"last_signal={last_error}")
+                 f"last_signal={last_error}")
 
     # ----------------------------------------------------------- final gate
     def _final_gate(self, project: dict) -> str:

@@ -11,7 +11,7 @@ import os
 import urllib.request
 from pathlib import Path
 
-from ape.policy import DATA_DIR
+from ape.domain.policy import DATA_DIR
 
 
 class ApiError(Exception):

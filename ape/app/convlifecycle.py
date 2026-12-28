@@ -6,11 +6,11 @@ persisted artifacts only — conversation history is never the source of truth.
 
 from __future__ import annotations
 
-from ape.store import Store
+from ape.domain.ports import ProjectStore
 
 
 class ConversationLifecycle:
-    def __init__(self, store: Store):
+    def __init__(self, store: ProjectStore):
         self.store = store
 
     def start(self, project_id: str, external_id: str | None = None,

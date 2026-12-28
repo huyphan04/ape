@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ape.execeng import ExecutionEngine
+from ape.domain.ports import ExecutionBackend, ProjectStore
 
 
 @dataclass
@@ -24,7 +24,7 @@ class VerificationResult:
 
 
 class VerificationEngine:
-    def __init__(self, store, engine: ExecutionEngine):
+    def __init__(self, store: ProjectStore, engine: ExecutionBackend):
         self.store = store
         self.engine = engine
 

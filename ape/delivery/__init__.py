@@ -1,0 +1,1 @@
+"""Delivery layer: transports — REST/WS server, CLI, API client (ADR-011 §2)."""

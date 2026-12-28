@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ape.domain.ports import CommandResult, FileOp, WorkspaceEscape
+
 OUTPUT_LIMIT = 20_000  # chars of stdout/stderr kept per command
 
 DESTRUCTIVE_PATTERNS = [
@@ -24,35 +26,6 @@ DESTRUCTIVE_PATTERNS = [
     re.compile(r"\bRemove-Item\b.*-Recurse", re.I),
     re.compile(r"\bmkfs\b|\bdd\s+if=", re.I),
 ]
-
-
-class WorkspaceEscape(Exception):
-    pass
-
-
-@dataclass
-class CommandResult:
-    command: str
-    cwd: str
-    exit_code: int
-    duration_s: float
-    stdout: str
-    stderr: str
-    timed_out: bool = False
-    destructive: bool = False
-    changed_files: list[str] = field(default_factory=list)
-
-    @property
-    def ok(self) -> bool:
-        return self.exit_code == 0 and not self.timed_out
-
-
-@dataclass
-class FileOp:
-    path: str
-    kind: str  # read | write
-    size: int
-    sha1: str
 
 
 def _tail(text: str, limit: int = OUTPUT_LIMIT) -> str:

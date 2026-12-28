@@ -13,12 +13,13 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from ape import dag
-from ape.antirecursion import (NoProgressTracker, action_fingerprint,
+from ape.domain import dag
+from ape.domain.antirecursion import (NoProgressTracker, action_fingerprint,
                                failure_signature)
-from ape.execeng import ExecutionEngine, WorkspaceEscape
-from ape.roles import build_user_context, system_prompt
-from ape.strata import GatewayError, StrataAdapter
+from ape.domain.ports import (ExecutionBackend, GatewayError,
+                               InferenceGateway, ProjectStore,
+                               WorkspaceEscape)
+from ape.domain.roles import build_user_context, system_prompt
 
 KNOWN_ACTIONS = {"run", "read_file", "write_file", "decompose",
                 "claim_complete", "block", "noop"}
@@ -212,8 +213,8 @@ class CycleOutcome:
 
 
 class AgentRuntime:
-    def __init__(self, store, strata: StrataAdapter, engine: ExecutionEngine,
-                 policy):
+    def __init__(self, store: ProjectStore, strata: InferenceGateway,
+                 engine: ExecutionBackend, policy):
         self.store = store
         self.strata = strata
         self.engine = engine

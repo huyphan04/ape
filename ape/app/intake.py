@@ -5,10 +5,10 @@ initial task graph out. Deterministic inspection; nothing destructive.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
-from ape.execeng import ExecutionEngine
-from ape.policy import Policy
-from ape.store import Store
+from ape.domain.policy import Policy
+from ape.domain.ports import ExecutionBackend, ProjectStore
 
 TOOLCHAIN_MARKERS = {
     "go": "go.mod",
@@ -41,9 +41,11 @@ def detect_test_command(workspace: Path, toolchain: list[str]) -> str | None:
     return None
 
 
-def create_project(store: Store, policy: Policy, name: str, objective: str,
-                   workspace: str, requirements: list[str] | None = None,
-                   acceptance: list[str] | None = None) -> dict:
+def create_project(store: ProjectStore, policy: Policy, name: str,
+                   objective: str, workspace: str,
+                   requirements: list[str] | None = None,
+                   acceptance: list[str] | None = None,
+                   make_engine: Callable[..., ExecutionBackend] | None = None) -> dict:
     ws = Path(workspace).resolve()
     if not ws.is_dir():
         raise FileNotFoundError(f"workspace not found: {ws}")
@@ -56,8 +58,8 @@ def create_project(store: Store, policy: Policy, name: str, objective: str,
     store.snapshot_policy(pid, limits)
 
     # git baseline: init if needed, initial commit if empty
-    engine = ExecutionEngine(ws)
-    if not (ws / ".git").exists():
+    engine = make_engine(ws) if make_engine else None
+    if engine is not None and not (ws / ".git").exists():
         engine.git("init", timeout_s=30)
         engine.git("config user.email \"ape@local\"", timeout_s=30)
         engine.git("config user.name \"APE\"", timeout_s=30)
@@ -65,7 +67,8 @@ def create_project(store: Store, policy: Policy, name: str, objective: str,
     files = sorted(p.name for p in ws.iterdir() if p.is_file())
     store.add_event(pid, None, "intake", {
         "workspace": str(ws), "toolchain": toolchain,
-        "top_level_files": files[:50], "git_head": engine.head_commit()})
+        "top_level_files": files[:50],
+        "git_head": engine.head_commit() if engine else None})
 
     # requirements + acceptance criteria
     reqs = requirements or [f"Project objective: {objective}"]

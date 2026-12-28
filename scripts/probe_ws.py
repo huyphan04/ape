@@ -20,9 +20,9 @@ sys.path.insert(0, str(REPO / "tests"))
 
 from helpers import FakeStrataServer, make_env  # noqa: E402
 
-from ape.intake import create_project  # noqa: E402
-from ape.policy import Policy  # noqa: E402
-from ape.server import ApeServer, decode_frame  # noqa: E402
+from ape.app.intake import create_project  # noqa: E402
+from ape.domain.policy import Policy  # noqa: E402
+from ape.delivery.server import ApeServer, decode_frame  # noqa: E402
 
 
 def main() -> None:

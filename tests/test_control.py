@@ -8,11 +8,11 @@ from pathlib import Path
 
 from helpers import FakeStrataServer, make_env, make_orchestrator, project_with_policy
 
-from ape.control import ControlPlane
-from ape.fsm import TaskState
-from ape.intake import create_project
-from ape.policy import Policy
-from ape.store import Store
+from ape.app.control import ControlPlane
+from ape.domain.fsm import TaskState
+from ape.app.intake import create_project
+from ape.domain.policy import Policy
+from ape.infra.store import Store
 
 
 class TestControlPlane(unittest.TestCase):

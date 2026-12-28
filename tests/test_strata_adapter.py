@@ -6,7 +6,7 @@ import unittest
 
 from helpers import FakeStrataServer
 
-from ape.strata import (GatewayError, GatewayTimeout, GatewayUnavailable,
+from ape.infra.strata import (GatewayError, GatewayTimeout, GatewayUnavailable,
                         StrataAdapter)
 
 

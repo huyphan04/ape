@@ -8,11 +8,11 @@ from pathlib import Path
 
 from helpers import git, make_env
 
-from ape import dag
-from ape.execeng import ExecutionEngine, WorkspaceEscape
-from ape.fsm import TaskState, is_legal, legal_targets
-from ape.lockfile import LockFile, LockHeldError
-from ape.store import Store
+from ape.domain import dag
+from ape.infra.execeng import ExecutionEngine, WorkspaceEscape
+from ape.domain.fsm import TaskState, is_legal, legal_targets
+from ape.infra.lockfile import LockFile, LockHeldError
+from ape.infra.store import Store
 
 
 class TestDag(unittest.TestCase):
@@ -185,22 +185,22 @@ class TestActionProtocol(unittest.TestCase):
     raw newlines inside JSON string values and trailing prose."""
 
     def test_fenced(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('prefix\n```json\n{"action": "run", "command": "ls"}\n```')
         self.assertEqual(a.kind, "run")
 
     def test_bare(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('{"action": "noop"}')
         self.assertEqual(a.kind, "noop")
 
     def test_trailing_prose(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('{"action": "run", "command": "ls"}\n\nThat runs ls.')
         self.assertEqual(a.kind, "run")
 
     def test_raw_newlines_repaired(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ('{"action": "write_file", "path": "a.go", "content": '
                  '"line1\nline2\nline3"}')
         a = parse_action(reply)
@@ -208,22 +208,22 @@ class TestActionProtocol(unittest.TestCase):
         self.assertIn("line1\nline2", a.payload["content"])
 
     def test_raw_tabs_repaired(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('{"action": "run", "command": "echo\tx"}')
         self.assertEqual(a.payload["command"], "echo\tx")
 
     def test_brace_in_string(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('{"action": "run", "command": "echo {hi}"} trailing')
         self.assertEqual(a.payload["command"], "echo {hi}")
 
     def test_unknown_action_kept(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         a = parse_action('{"action": "spawn_agent", "name": "x"}')
         self.assertEqual(a.kind, "spawn_agent")  # gate rejects, parser keeps
 
     def test_no_json(self):
-        from ape.agent import ActionParseError, parse_action
+        from ape.app.agent import ActionParseError, parse_action
         with self.assertRaises(ActionParseError):
             parse_action("<tool_call>\n<function=read_file>\n</tool_call>")
 
@@ -233,7 +233,7 @@ class TestToolCallNormalization(unittest.TestCase):
     (pilot defect: the model kept emitting <tool_call>from training)."""
 
     def test_read_file_tool_call(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=read_file>\n"
                  "<parameter=path>\ninternal/task/task.go\n</parameter>\n"
                  "</function>\n</tool_call>")
@@ -242,7 +242,7 @@ class TestToolCallNormalization(unittest.TestCase):
         self.assertEqual(a.payload["path"], "internal/task/task.go")
 
     def test_run_tool_call(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=run>\n<parameter=command>\n"
                  "go build ./...\n</parameter>\n</function>\n</tool_call>")
         a = parse_action(reply)
@@ -250,7 +250,7 @@ class TestToolCallNormalization(unittest.TestCase):
         self.assertEqual(a.payload["command"], "go build ./...")
 
     def test_nested_action_run_command(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=action>\n<parameter=run>\n"
                  "<parameter=command>\ntype internal\\task\\task.go\n"
                  "</parameter>\n</parameter>\n</function>\n</tool_call>")
@@ -259,7 +259,7 @@ class TestToolCallNormalization(unittest.TestCase):
         self.assertIn("type", a.payload["command"])
 
     def test_write_file_tool_call(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=write_file>\n<parameter=path>\n"
                  "main.go\n</parameter>\n<parameter=content>\npackage main\n"
                  "</parameter>\n</function>\n</tool_call>")
@@ -269,7 +269,7 @@ class TestToolCallNormalization(unittest.TestCase):
         self.assertIn("package main", a.payload["content"])
 
     def test_claim_complete_tool_call(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=claim_complete>\n<parameter=summary>\n"
                  "all done\n</parameter>\n</function>\n</tool_call>")
         a = parse_action(reply)
@@ -277,7 +277,7 @@ class TestToolCallNormalization(unittest.TestCase):
         self.assertEqual(a.payload["summary"], "all done")
 
     def test_unknown_tool_call_rejected_by_vocabulary(self):
-        from ape.agent import parse_action
+        from ape.app.agent import parse_action
         reply = ("<tool_call>\n<function=spawn_agent>\n<parameter=name>\n"
                  "x\n</parameter>\n</function>\n</tool_call>")
         a = parse_action(reply)
