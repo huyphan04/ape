@@ -42,6 +42,7 @@ LAYERS: dict[str, str] = {
     "strata": "infra",
     "execeng": "infra",
     "lockfile": "infra",
+    "envfile": "infra",
     # delivery — transports and entry points
     "server": "delivery",
     "cli": "delivery",
