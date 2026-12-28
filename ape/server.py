@@ -44,11 +44,11 @@ def encode_frame(payload: bytes | str, opcode: int = 1) -> bytes:
     b = payload.encode("utf-8") if isinstance(payload, str) else payload
     n = len(b)
     if n < 126:
-        head = struct.pack("!BH", 0x80 | opcode, n)
+        head = struct.pack("!BB", 0x80 | opcode, n)
     elif n < 65536:
-        head = struct.pack("!BHH", 0x80 | opcode, 126, n)
+        head = struct.pack("!BBH", 0x80 | opcode, 126, n)
     else:
-        head = struct.pack("!BHQ", 0x80 | opcode, 126, n)
+        head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
     return head + b
 
 
@@ -85,7 +85,7 @@ def decode_frame(buf: bytes) -> tuple[dict | None, int]:
     payload = buf[offset:offset + length]
     if masked:
         payload = bytes(p ^ mask[i % 4] for i, p in enumerate(payload))
-    return {"opcode": opcode, "payload": payload, "fin": fin}, offset
+    return {"opcode": opcode, "payload": payload, "fin": fin}, offset + length
 
 
 class WsClient:
@@ -119,6 +119,7 @@ class EventBroker:
         self.interval_s = interval_s
         self._clients: list[WsClient] = []
         self._clients_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
         self._last_id = self._max_id()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -150,21 +151,25 @@ class EventBroker:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            rows = self.store.conn.execute(
-                "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 500",
-                (self._last_id,)).fetchall()
-            for row in rows:
-                d = dict(row)
-                self._last_id = int(d["id"])
-                payload = d["payload"]
-                try:
-                    payload = json.loads(payload)
-                except (json.JSONDecodeError, TypeError):
-                    pass
-                self.broadcast({"type": "event", "id": d["id"],
+            with self._poll_lock:
+                rows = self.store.conn.execute(
+                    "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 500",
+                    (self._last_id,)).fetchall()
+                out = []
+                for row in rows:
+                    d = dict(row)
+                    self._last_id = int(d["id"])
+                    payload = d["payload"]
+                    try:
+                        payload = json.loads(payload)
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                    out.append({"type": "event", "id": d["id"],
                                 "project_id": d["project_id"],
                                 "task_id": d["task_id"], "kind": d["kind"],
                                 "payload": payload, "at": d["at"]})
+            for obj in out:
+                self.broadcast(obj)
             self._stop.wait(self.interval_s)
 
     def start(self) -> None:
@@ -175,6 +180,8 @@ class EventBroker:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2)
+        with self._clients_lock:
+            self._clients = []
         self.store.close()
 
 
@@ -362,6 +369,10 @@ class ApeServer:
 class ApeHandler(BaseHTTPRequestHandler):
     ape: ApeServer  # bound via partial(ApeHandler, ape=server)
 
+    def __init__(self, request, client_address, server, ape: "ApeServer"):
+        self.ape = ape
+        super().__init__(request, client_address, server)
+
     def log_message(self, fmt, *args):
         pass  # quiet: events table is the command/event record
 
@@ -467,6 +478,11 @@ class ApeHandler(BaseHTTPRequestHandler):
         if len(segs) >= 4 and segs[:2] == ["api", "projects"]:
             pid = segs[2]
             project = self.ape.store.get_project(pid)
+            if project is None:
+                try:
+                    project = self.ape.store.resolve_project(pid)
+                except KeyError:
+                    project = None
             if project is None:
                 return self._error(404, f"project not found: {pid}")
             sub = segs[3]
@@ -644,7 +660,11 @@ class ApeHandler(BaseHTTPRequestHandler):
             self.ape.control.idle(pid, f"applied {desired}")
 
     def route_recover(self, project: dict) -> None:
-        notes = self.ape.build_orchestrator().recover(project)
+        orch = self.ape.build_orchestrator()
+        try:
+            notes = orch.recover(project)
+        finally:
+            orch.store.close()
         self._send_json(200, {"recovered": notes})
 
     def route_policy_put(self, project: dict, body: dict) -> None:
@@ -695,7 +715,9 @@ class ApeHandler(BaseHTTPRequestHandler):
     def _ws_read_loop(self, client: WsClient) -> None:
         buf = b""
         while True:
-            chunk = self.rfile.read(4096)
+            # read1: one raw read, returns whatever is available. A blocking
+            # read(4096) would wait for 4096 bytes and starve ping/close frames.
+            chunk = self.rfile.read1(4096)
             if not chunk:
                 break
             buf += chunk
@@ -710,7 +732,7 @@ class ApeHandler(BaseHTTPRequestHandler):
                     return
                 if opcode == 9:  # ping
                     client.send_bytes(encode_frame(frame["payload"], opcode=10))
-                elif opcode in (0,):  # continuation
+                elif opcode == 0:  # continuation
                     continue
                 elif opcode in (1, 2):
                     pass  # client text/binary: ignored (delivery is server->client)

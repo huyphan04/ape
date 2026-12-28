@@ -127,6 +127,12 @@ class ServerTestBase(unittest.TestCase):
 
     def tearDown(self):
         self.server.stop()
+        self.broker_conn_close = getattr(self.server.broker, "store", None)
+        try:
+            if self.broker_conn_close is not None:
+                self.broker_conn_close.close()
+        except Exception:
+            pass
         self.store.close()
         self.fake.stop()
         self._tmp.cleanup()
@@ -379,8 +385,11 @@ class TestControlAndRunner(ServerTestBase):
         done = wait_for(lambda: self.store.get_project(pid)["status"] == "completed",
                         timeout=30)
         self.assertTrue(done)
-        commands = [e["payload"]["command"] for e in self.store.recent_events(pid, limit=20)
-                    if e["kind"] == "command"]
+        # Control commands only: the execution engine records its own git
+        # command events under the same kind, and the run emits more than 20
+        # events, so widen the window and filter on the control payload.
+        commands = [e["payload"]["command"] for e in self.store.recent_events(pid, limit=200)
+                    if e["kind"] == "command" and "desired" in e["payload"]]
         self.assertIn("pause", commands)
         self.assertIn("start", commands)
 
@@ -421,7 +430,8 @@ class TestWebSocket(ServerTestBase):
         frames = ws.collect(timeout=5, until=lambda f: (
             f["opcode"] == 1 and b'"command"' in f["payload"]))
         self.assertTrue(frames, "no event frame received")
-        kinds = [json.loads(f["payload"])["kind"] for f in frames
+        # The hello frame carries no "kind"; only event frames do.
+        kinds = [json.loads(f["payload"]).get("kind") for f in frames
                  if f["opcode"] == 1]
         self.assertIn("command", kinds)
         ws.close()
@@ -437,11 +447,11 @@ class TestWebSocket(ServerTestBase):
                             if f["opcode"] == 1))
         ws.close()
         # events recorded while disconnected
-        self.store.add_event(pid, None, "disconnected_marker", {"n": 1})
         cursor = 0
         events = self.get(f"/api/projects/{pid}/events?limit=500")[1]["events"]
         if events:
             cursor = events[-1]["id"]
+        self.store.add_event(pid, None, "disconnected_marker", {"n": 1})
         self.store.add_event(pid, None, "after_marker", {"n": 2})
         caught = self.get(f"/api/projects/{pid}/events?after={cursor}&limit=500")[1]
         kinds = [e["kind"] for e in caught["events"]]
