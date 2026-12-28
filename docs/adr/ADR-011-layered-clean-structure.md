@@ -1,6 +1,7 @@
 # ADR-011 — Layered Clean structure with ports and adapters
 
-Status: accepted (v2.1 design phase).
+Status: accepted (v2.1 design phase); migration executed 2026-12-28 — checker
+clean (exit 0), 125 tests green (`data/test-run-v21-layered.txt`).
 
 ## Context
 

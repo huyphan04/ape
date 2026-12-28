@@ -200,7 +200,7 @@ class ApeServer:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.host = host
         self.port = port
-        self.web_dir = Path(web_dir) if web_dir else Path(__file__).parent.parent / "web"
+        self.web_dir = Path(web_dir) if web_dir else Path(__file__).parents[2] / "web"
         self.store = store or Store(self.data_dir / "ape.db")
         self.store_lock = threading.RLock()
         self.control = ControlPlane(self.store)
@@ -238,7 +238,40 @@ class ApeServer:
                               make_lock=LockFile)
 
     # -------------------------------------------------------------- serve
-    def serve(self) -> None:
+    INTERRUPTED = ("RUNNING", "TESTING", "REVIEWING", "VERIFYING",
+                   "RECOVERING")
+
+    def _startup_recovery(self) -> list[str]:
+        """Re-arm projects interrupted by a service restart (rfc-v2.1 §3).
+
+        Scans persisted state for projects with tasks in an executing state
+        and re-arms the runner. Paused/stopped projects keep their control
+        state and are resumed through an explicit control command.
+        """
+        notes: list[str] = []
+        orch = self.build_orchestrator()
+        try:
+            for project in self.store.list_projects():
+                pid = project["id"]
+                if project["status"] in ("paused", "stopped"):
+                    continue
+                tasks = self.store.list_tasks(pid)
+                if not any(t["status"] in self.INTERRUPTED for t in tasks):
+                    continue
+                if self.runner.active_pid is not None:
+                    notes.append(f"re-arm {pid}: execution already active")
+                    continue
+                try:
+                    self.runner.start(pid)
+                except RunnerBusy:
+                    notes.append(f"re-arm {pid}: runner busy")
+                    continue
+                notes.append(f"re-armed {pid} [{project['name']}]")
+        finally:
+            orch.store.close()
+        return notes
+
+    def serve(self) -> list[str]:
         self.broker.start()
         handler = partial(ApeHandler, ape=self)
         self._http = ThreadingHTTPServer((self.host, self.port), handler)
@@ -246,6 +279,7 @@ class ApeServer:
         thread = threading.Thread(target=self._http.serve_forever, daemon=True)
         thread.start()
         self._http_thread = thread
+        return self._startup_recovery()
 
     def stop(self) -> None:
         if self._http:

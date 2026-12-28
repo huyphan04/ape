@@ -1,4 +1,5 @@
 data/
 pilot/
+cli-verify/
 __pycache__/
 *.pyc

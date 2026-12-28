@@ -117,7 +117,7 @@ python -m ape events taskmaster --limit 30
 | `ape verify <project> [--command C]` | Project-level verification |
 | `ape handoff <project>` | Persist conversation handoff record |
 
-## Policy keys (defaults in `ape/policy.py`)
+## Policy keys (defaults in `ape/domain/policy.py`)
 
 `agent_concurrency=1`, `max_retries_per_signature=2`, `no_progress_threshold=2`,
 `max_decomposition_depth=3`, `max_tasks_per_project=100`,

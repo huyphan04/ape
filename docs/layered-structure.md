@@ -1,6 +1,8 @@
 # APE v2.1 — Layered Clean Structure Design
 
-Status: accepted design. Scope: code organization only. API contract
+Status: accepted design; migration executed 2026-12-28 — `check_layers.py` clean
+(exit 0), 125 tests green (`data/test-run-v21-layered.txt`). Scope: code
+organization only. API contract
 (`docs/api-contract.md`), schema v2, lock semantics, budgets, state machine, and
 engines behave identically before and after the move. ADR-011 records the
 decision; `scripts/check_layers.py` enforces it.
@@ -226,6 +228,12 @@ python scripts/check_layers.py --ape-dir DIR
 
 Exit 0 clean; exit 1 with one line per violation (`file:line`, rule, layers).
 Unclassified modules are reported so a new module cannot hide from the rules.
+A future test may import the checker and assert zero violations as part of the
+suite (optional; not required for the design).
+
+Resolved 2026-12-28: `ape_import_targets` maps `ape.<layer>.<mod>` imports to the
+module segment, and `from ape.<layer> import <mod>` resolves through
+`node.names`, so the checker enforces the layered layout as written.
 A future test may import the checker and assert zero violations as part of the
 suite (optional; not required for the design).
 

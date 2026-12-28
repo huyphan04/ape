@@ -7,7 +7,7 @@
 | Context/conversation reset | SQLite (`ape.db`) — all state |
 | Harness restart | SQLite + git checkpoints |
 | APE process crash | SQLite + git; stale lock reclaimed on next run |
-| Backend service crash/restart | SQLite + git; `ape serve` re-arms on the next control command; runner connections are rebuilt per start |
+| Backend service crash/restart | SQLite + git; `ape serve` re-arms interrupted projects at startup (recovery scan); runner connections are rebuilt per start |
 | Browser closure mid-execution | Runner thread is server-owned; execution continues |
 | Terminal closure mid-execution | Same — CLI clients are request/response only |
 | Inference interrupted | Task stays RUNNING; next run resumes from checkpoint |
@@ -21,12 +21,13 @@ signatures, policy, counters, conversations, control desired-state.
 
 1. **Restart the service**: `python -m ape serve`. The token persists in
    `data\server.token`; clients keep working without reconfiguration.
-2. **Interrupted execution**: a project left `active` with tasks in
-   RUNNING/TESTING/REVIEWING/VERIFYING/RECOVERING is recovered on the next
-   `control start`/`resume` (the runner calls the existing `Orchestrator.recover()`:
-   stale lock reclaim + RECOVERING → RUNNING). The REST `recover` endpoint runs
-   it without starting execution:
-   `POST /api/projects/<id>/recover`.
+2. **Interrupted execution**: `ape serve` runs a startup recovery scan — projects
+   with tasks in RUNNING/TESTING/REVIEWING/VERIFYING/RECOVERING are re-armed at
+   service start (`startup recovery: re-armed ...` lines). Paused/stopped projects
+   keep their control state and resume through an explicit control command. The
+   re-armed runner calls the existing `Orchestrator.recover()`: stale lock reclaim
+   + RECOVERING → RUNNING. The REST `recover` endpoint runs recovery for one
+   project without starting execution: `POST /api/projects/<id>/recover`.
 3. **Pending control state**: `control` rows persist desired-state commands.
    A `pause`/`stop` recorded while the service was down applies on the next
    `run()` sample; a `start`/`resume` re-arms the runner.
@@ -67,7 +68,7 @@ python -m ape events taskmaster --task <T-id>   # why it blocked
 Unblock: fix the cause, then set the task ready again:
 
 ```powershell
-python -c "from ape.store import Store; s=Store(r'E:\job\ape\data\ape.db'); s.transition('<T-id>','READY','manual unblock')"
+python -c "from ape.infra.store import Store; s=Store(r'E:\job\ape\data\ape.db'); s.transition('<T-id>','READY','manual unblock')"
 python -m ape run taskmaster
 ```
 

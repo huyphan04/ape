@@ -205,8 +205,10 @@ def cmd_serve(args) -> int:
     from ape.delivery.server import ApeServer
     data_dir = Path(args.data_dir) if args.data_dir else DATA_DIR
     server = ApeServer(data_dir, host=args.host, port=args.port)
-    server.serve()
+    notes = server.serve()
     print(f"APE backend listening on {server.url}")
+    for n in notes:
+        print(f"startup recovery: {n}")
     print(f"token file: {data_dir / 'server.token'}")
     print(f"token: {server.token}")
     sys.stdout.flush()
@@ -435,7 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     pinf.set_defaults(fn=cmd_inference_health)
 
     args = parser.parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except ApiError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
