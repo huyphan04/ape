@@ -6,7 +6,8 @@ headless with --remote-debugging-port, connects a raw CDP websocket
 then visits each dashboard view and records what rendered from the live
 Backend API. Writes data/browser-check.txt.
 
-Usage: python scripts/browser_check.py   (backend must be serving on 8420)
+Usage: python scripts/browser_check.py   (backend must be serving; URL from
+config, default http://127.0.0.1:8420)
 """
 
 from __future__ import annotations
@@ -16,14 +17,18 @@ import json
 import socket
 import struct
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+from ape.domain.policy import load_config  # noqa: E402
+
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 CDP_PORT = 9223
-DASH = "http://127.0.0.1:8420/"
+DASH = load_config()["ape_server_url"] + "/"
 
 
 # ------------------------------------------------------------- ws plumbing

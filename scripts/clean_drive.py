@@ -18,10 +18,11 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from ape.delivery.client import ApiClient  # noqa: E402
+from ape.domain.policy import load_config  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
-    url = "http://127.0.0.1:8420"
+    url = load_config()["ape_server_url"]
     token_file = REPO / "data" / "server.token"
     workspace = str(REPO / "cli-verify")
     name = "clean-drive"
