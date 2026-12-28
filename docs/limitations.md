@@ -71,10 +71,13 @@ Labeled honestly per mission §5.5. Anything unverified is marked **unverified**
     upgrade request, so the token rides in `?token=`. It is not logged (handler
     logging is silenced), but any process with access to connection metadata
     could see it. Accepted for a loopback-bound local service.
-19. **Dashboard verified over HTTP, not in a browser.** The dashboard is
-    exercised through the served static files and the REST/WS contract in
-    tests; a real browser render was not automated (no headless browser in the
-    audited toolchain). **Unverified** as a rendered UI.
+19. **Dashboard browser render verified 2026-12-28.** `scripts/browser_check.py`
+    drives headless Chrome over CDP (hand-rolled RFC 6455 client): token seeded,
+    app bootstrapped, all six views visited. Result in `data/browser-check.txt`:
+    7/7 PASS — overview, projects, live, code, monitor, and settings render from
+    live API data; the WebSocket reports connected; GPU/RAM/context metrics are
+    marked unavailable instead of fabricated. (Previously: verified over HTTP
+    only; no headless browser in the audited toolchain.)
 20. **Metrics pages mark availability honestly.** GPU/VRAM, RAM, and context
     utilization are not exposed through the Backend API; the dashboard shows
     "unavailable" instead of fabricating them (mission: no fake metrics).
