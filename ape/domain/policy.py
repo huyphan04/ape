@@ -20,13 +20,13 @@ DEFAULTS: dict[str, object] = {
     "max_tasks_per_project": 100,
     "concurrent_inference_requests": 1,
     # budgets (§4.5)
-    "max_model_calls_per_task": 12,
+    "max_model_calls_per_task": 80,
     "max_model_calls_per_project": 400,
     "max_task_duration_s": 3600,
     "max_command_duration_s": 900,
     "max_context_tokens": 524288,
     # inference
-    "max_output_tokens": 4096,
+    "max_output_tokens": 65536,
     "temperature": 0.2,
     # lock
     "lock_stale_s": 300,

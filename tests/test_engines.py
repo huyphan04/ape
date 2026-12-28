@@ -98,24 +98,33 @@ class TestNoProgressTracker(unittest.TestCase):
         self.assertFalse(t.record("fp1"))
         self.assertTrue(t.record("fp1"))
 
-    def test_repeat_reads_collapse(self):
-        """Repeated read_file with distinct paths must share one fingerprint
-        so the no-progress detector stalls the read-only loop (pilot defect:
-        distinct paths used to mean distinct fingerprints forever)."""
+    def test_repeat_reads_distinct_and_read_only_streak_stalls(self):
+        """Distinct read_file paths keep distinct fingerprints (so alternating
+        targeted reads are distinguishable), while NoProgressTracker still
+        catches a read-only loop via read_only_streak when diff/tests stall."""
         a = action_fingerprint({"action": "read_file",
                                 "path": "internal/task/task.go"})
         b = action_fingerprint({"action": "read_file",
                                 "path": "internal/task/sqlite.go"})
-        self.assertEqual(a, b)
+        self.assertNotEqual(a, b)
         t = NoProgressTracker(2)
-        self.assertFalse(t.record(a))
-        self.assertTrue(t.record(b))
+        stalled = False
+        for i in range(5):
+            fp = action_fingerprint({"action": "read_file",
+                                     "path": f"file_{i}.go"})
+            stalled = t.record(fp, diff_hash="d0", test_state="t0")
+        self.assertTrue(stalled)
 
-    def test_run_kind_collapses(self):
-        """Consecutive run commands collapse to the run kind."""
+    def test_run_commands_stay_distinct(self):
+        """Distinct run commands (e.g. go build -> go test) keep distinct
+        fingerprints so alternating build/test cycles do not stall."""
         a = action_fingerprint({"action": "run", "command": "go build ./..."})
         b = action_fingerprint({"action": "run", "command": "go test ./..."})
-        self.assertEqual(a, b)
+        self.assertNotEqual(a, b)
+        t = NoProgressTracker(2)
+        self.assertFalse(t.record(a))
+        self.assertFalse(t.record(b))
+        self.assertFalse(t.record(a))
 
     def test_write_file_targets_stay_distinct(self):
         """write_file keeps a per-target digest: two different files are two
@@ -135,7 +144,7 @@ class TestNoProgressTracker(unittest.TestCase):
             kind = "read_file"
             payload = {"path": "x.go"}
         a = action_fingerprint(Act())
-        b = action_fingerprint({"action": "read_file", "path": "y.go"})
+        b = action_fingerprint({"action": "read_file", "path": "x.go"})
         self.assertEqual(a, b)
 
 
@@ -267,6 +276,36 @@ class TestVerificationEngine(unittest.TestCase):
         ev = self.store.task_evidence(self.task["id"], kind="verification")
         self.assertEqual(len(ev), 1)
         self.assertTrue(ev[0]["passed"])
+
+    def test_diff_sanity_fails_when_no_diff_vs_base_commit(self):
+        self.engine.write_file("init.txt", "hello\n", task_id=self.task["id"])
+        base = self.engine.commit_all("initial commit", task_id=self.task["id"])
+        self.assertIsNotNone(base)
+        self.store.add_evidence(self.project["id"], self.task["id"], "test_run",
+                                True, "tests passed")
+        self.store.add_evidence(self.project["id"], self.task["id"], "review",
+                                True, "clean")
+        self.engine.run("echo inspect", task_id=self.task["id"])
+        result = self.vengine.verify_task(self.project, self.task,
+                                          base_commit=base)
+        names = {c["name"]: c["passed"] for c in result.checks}
+        self.assertFalse(names["diff_sanity"])
+        self.assertFalse(result.passed)
+
+    def test_no_progress_allows_alternating_runs_and_catches_read_streak(self):
+        tracker = NoProgressTracker(2)
+        a = action_fingerprint({"action": "run", "command": "go build ./..."})
+        b = action_fingerprint({"action": "run", "command": "go test ./..."})
+        self.assertNotEqual(a, b)
+        self.assertFalse(tracker.record(a))
+        self.assertFalse(tracker.record(b))
+        self.assertFalse(tracker.record(a))
+        read_tracker = NoProgressTracker(2)
+        stalled = False
+        for i in range(5):
+            r = action_fingerprint({"action": "read_file", "path": f"f{i}.go"})
+            stalled = read_tracker.record(r, diff_hash="d0", test_state="t0")
+        self.assertTrue(stalled)
 
 
 if __name__ == "__main__":

@@ -141,10 +141,10 @@ class TestScenario03CyclicDag(ScenarioBase):
             ]},
             {"action": "claim_complete", "summary": "decomposed"},
             # A
-            {"action": "run", "command": "git status --porcelain"},
+            {"action": "write_file", "path": "a.txt", "content": "a\n"},
             {"action": "claim_complete", "summary": "A done"},
             # B
-            {"action": "run", "command": "git status --porcelain"},
+            {"action": "write_file", "path": "b.txt", "content": "b\n"},
             {"action": "claim_complete", "summary": "B done"},
         )
         orch.run(pid)
@@ -258,7 +258,7 @@ class TestScenario07TaskBudget(ScenarioBase):
             # arch attempt 1: 2 noops -> budget. arch attempt 2: counter
             # cumulative -> budget before any inference. independent: claim.
             {"action": "noop"}, {"action": "noop"},
-            {"action": "run", "command": "git status --porcelain"},
+            {"action": "write_file", "path": "indep.txt", "content": "done\n"},
             {"action": "claim_complete", "summary": "independent done"},
         )
         orch.run(pid)
@@ -476,6 +476,41 @@ class TestScenario14Regression(ScenarioBase):
         test_ev = store.task_evidence(task["id"], kind="test_run")
         self.assertTrue(test_ev)
         self.assertFalse(test_ev[-1]["passed"], "regression must fail the gate")
+
+
+class TestScenario15ResumeClearsBlockedStatus(ScenarioBase):
+    """Starting/resuming a previously blocked project marks it active while running."""
+
+    def test_project_status_active_while_task_runs(self):
+        env = self.env()
+        orch = self.orch(env)
+        project = self.intake(orch, env)
+        pid = project["id"]
+        store: Store = env["store"]
+        store.set_project_status(pid, "blocked")
+        observed_status = []
+
+        # Observe project status right after task enters RUNNING via AgentRuntime.
+        from ape.app.agent import AgentRuntime
+        orig_agent_run = AgentRuntime.run_task
+
+        def spy_agent_run(self_agent, proj, task, limits, retry_note="", should_stop=None):
+            observed_status.append(store.get_project(pid)["status"])
+            return orig_agent_run(self_agent, proj, task, limits,
+                                  retry_note=retry_note, should_stop=should_stop)
+
+        self.server.queue(
+            {"action": "claim_complete", "summary": "done"},
+        )
+        AgentRuntime.run_task = spy_agent_run
+        try:
+            orch.run(pid)
+        finally:
+            AgentRuntime.run_task = orig_agent_run
+
+        self.assertEqual(observed_status, ["active"])
+        self.assertEqual(store.get_project(pid)["status"], "completed")
+
 
 
 if __name__ == "__main__":

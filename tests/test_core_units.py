@@ -179,6 +179,60 @@ class TestExecutionEngine(unittest.TestCase):
         self.assertTrue(r.timed_out)
         self.assertFalse(r.ok)
 
+    def test_edit_file_ok(self):
+        self.engine.write_file("e.txt", "alpha\nbeta\ngamma\n", task_id="T1")
+        op = self.engine.edit_file("e.txt", "beta", "BETA", task_id="T1")
+        self.assertEqual(op.kind, "edit")
+        self.assertEqual(self.engine.read_file("e.txt"), "alpha\nBETA\ngamma\n")
+
+    def test_edit_file_missing_old_text(self):
+        self.engine.write_file("e.txt", "alpha\nbeta\n", task_id="T1")
+        with self.assertRaises(ValueError):
+            self.engine.edit_file("e.txt", "nonexistent", "x", task_id="T1")
+
+    def test_edit_file_ambiguous_old_text(self):
+        self.engine.write_file("e.txt", "dup\ndup\n", task_id="T1")
+        with self.assertRaises(ValueError):
+            self.engine.edit_file("e.txt", "dup", "unique", task_id="T1")
+
+    def test_edit_file_jail_escape(self):
+        with self.assertRaises(WorkspaceEscape):
+            self.engine.edit_file("../escape.txt", "a", "b", task_id="T1")
+
+    def test_read_file_line_range(self):
+        self.engine.write_file("lines.txt", "one\ntwo\nthree\nfour\nfive\n")
+        snippet = self.engine.read_file("lines.txt", start_line=2, end_line=4)
+        self.assertEqual(snippet, "2: two\n3: three\n4: four")
+
+    def test_commit_all_special_chars(self):
+        self.engine.write_file("sp.txt", "special\n")
+        msg = 'feat: handle "quotes" & $special `chars` (ok!)'
+        commit = self.engine.commit_all(msg, task_id="T1")
+        self.assertIsNotNone(commit)
+        log = self.engine.run("git log -1 --pretty=%s")
+        self.assertEqual(log.stdout.strip(), msg)
+
+
+class TestStoreDepsIsolation(unittest.TestCase):
+    def test_all_deps_isolated_by_project(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "ape.db")
+            try:
+                p1 = store.create_project("p1", "obj1", td)
+                p2 = store.create_project("p2", "obj2", td)
+                t1a = store.add_task(p1["id"], "p1a", "developer", expected_outcome="a")
+                t1b = store.add_task(p1["id"], "p1b", "developer", expected_outcome="b")
+                t2a = store.add_task(p2["id"], "p2a", "developer", expected_outcome="a")
+                t2b = store.add_task(p2["id"], "p2b", "developer", expected_outcome="b")
+                store.add_dep(t1b["id"], t1a["id"])
+                store.add_dep(t2b["id"], t2a["id"])
+                d1 = store.all_deps(p1["id"])
+                d2 = store.all_deps(p2["id"])
+                self.assertEqual(d1, {t1b["id"]: [t1a["id"]]})
+                self.assertEqual(d2, {t2b["id"]: [t2a["id"]]})
+            finally:
+                store.close()
+
 
 class TestActionProtocol(unittest.TestCase):
     """parse_action robustness — discovered by the real pilot run: models emit

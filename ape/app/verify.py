@@ -28,7 +28,8 @@ class VerificationEngine:
         self.store = store
         self.engine = engine
 
-    def verify_task(self, project: dict, task: dict) -> VerificationResult:
+    def verify_task(self, project: dict, task: dict,
+                    base_commit: str | None = None) -> VerificationResult:
         checks: list[dict] = []
         pid, tid = project["id"], task["id"]
 
@@ -74,12 +75,15 @@ class VerificationEngine:
             })
 
         # 4. Diff sanity: task must have produced changes OR be a legitimate
-        #    no-op task (expected_outcome mentions inspection/analysis).
+        #    no-op task (analysis roles).
         changed = self.engine.changed_files()
         head = self.engine.head_commit()
         role = task.get("role", "")
         analysis_roles = {"architect", "researcher", "reviewer", "verifier"}
-        if not changed and head is None:
+        has_changes = (bool(changed)
+                       or (base_commit is not None and head != base_commit)
+                       or (base_commit is None and head is not None))
+        if not has_changes:
             checks.append({
                 "name": "diff_sanity",
                 "passed": role in analysis_roles,

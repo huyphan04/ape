@@ -108,9 +108,9 @@ token: <hex 32 ký tự>
 
 Mở `http://127.0.0.1:8420/` trên trình duyệt.
 
-- Lần truy cập đầu hỏi token (nhấn nút **token** trên topbar để đổi/xem lại).
+- Lần truy cập đầu mở **Token Modal** (nhấn nút **token** trên topbar để kiểm tra/đổi/xóa).
 - Token lấy từ `python -m ape token` hoặc file `data\server.token`.
-- Dashboard lưu token vào `localStorage` (`ape_token`); nó chỉ dùng REST API + WebSocket của Backend (không route riêng).
+- Dashboard lưu token vào `localStorage` (`ape_token`) và project đang chọn vào `ape_current_project`; hỗ trợ điều khiển trực tiếp (`Start / Pause / Resume / Stop / Recover / Unblock`), sơ đồ **DAG thuần SVG**, **Inspector Drawer** cho Event/Task, stream WebSocket tăng dần và telemetry thật (RAM, dung lượng DB+WAL, % Context).
 
 ### Bước 4 — Tạo & điều khiển project qua API (client mode)
 
@@ -184,7 +184,7 @@ cd E:\job\ape
 python -m unittest discover -s tests -v
 ```
 
-Unit (DAG, FSM, lock, engine, adapter, anti-recursion, anti-slop, verification), integration (intake, happy path, lifecycle), 14 scenario bắt buộc, control plane, và Backend service (REST, auth, control, runner, WebSocket, CLI-over-API). Strata adapter và server tests chạy với fake in-process HTTP server — không cần gateway.
+Unit (DAG, FSM, lock, engine, `edit_file`, adapter Keep-Alive/fast cancel, anti-recursion, anti-slop, verification), integration (intake, happy path, lifecycle), 14 scenario bắt buộc, control plane, và Backend service (REST, auth, control, runner, unblock/detail/telemetry, WebSocket push, CLI-over-API). Hiện có **148 tests** chạy pass với fake in-process HTTP server — không cần gateway.
 
 ## Tài liệu thêm
 

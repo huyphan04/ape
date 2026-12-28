@@ -192,9 +192,13 @@ class TestRest(ServerTestBase):
         status, payload = self.post("/api/projects", {
             "name": "api-created", "objective": "built through the API",
             "workspace": str(self.env["workspace"]),
+            "repo_url": "https://github.com/example/api-created",
+            "prompt": "Follow Clean Architecture.",
             "requirements": ["works"], "acceptance": ["tests pass"]})
         self.assertEqual(status, 201)
         self.assertTrue(payload["id"].startswith("P-"))
+        self.assertEqual(payload["repo_url"], "https://github.com/example/api-created")
+        self.assertEqual(payload["prompt"], "Follow Clean Architecture.")
         tasks = self.store.list_tasks(payload["id"])
         self.assertEqual(len(tasks), 1)
         reqs = self.store.list_requirements(payload["id"])
@@ -206,6 +210,11 @@ class TestRest(ServerTestBase):
         self.assertEqual(status, 400)
         status, _ = self.post("/api/projects", {
             "name": "x", "objective": "o", "workspace": "/no/such/dir"})
+        self.assertEqual(status, 400)
+        status, _ = self.post("/api/projects", {
+            "name": "x", "objective": "o",
+            "workspace": str(self.env["workspace"]),
+            "repo_url": "ftp://invalid.example.com/repo"})
         self.assertEqual(status, 400)
 
     def test_project_detail_and_subroutes(self):
@@ -299,6 +308,119 @@ class TestRest(ServerTestBase):
         status, _ = self.get("/api/projects/P-nope/tasks")
         self.assertEqual(status, 404)
 
+    def test_task_detail_endpoint(self):
+        project = self.make_project("task-detail")
+        pid = project["id"]
+        task = self.store.list_tasks(pid)[0]
+        tid = task["id"]
+        self.store.add_evidence(pid, tid, "test_run", True, "ok")
+        self.store.bump_error(pid, tid, "sig-1", "detail")
+        self.store.log_inference(pid, tid, "developer", "m", 123, 45, 10, "ok")
+        status, payload = self.get(f"/api/projects/{pid}/tasks/{tid}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["task"]["id"], tid)
+        self.assertIn("deps", payload)
+        self.assertIn("transitions", payload)
+        self.assertEqual(len(payload["evidence"]), 1)
+        self.assertEqual(len(payload["error_signatures"]), 1)
+        self.assertEqual(len(payload["inference_calls"]), 1)
+        status, _ = self.get(f"/api/projects/{pid}/tasks/T-does-not-exist")
+        self.assertEqual(status, 404)
+
+    def test_task_unblock_endpoint(self):
+        project = self.make_project("unblock")
+        pid = project["id"]
+        task = self.store.list_tasks(pid)[0]
+        tid = task["id"]
+        self.store.transition(tid, TaskState.READY, "test setup")
+        self.store.transition(tid, TaskState.RUNNING, "test run")
+        self.store.transition(tid, TaskState.BLOCKED, "test block")
+        status, payload = self.post(f"/api/projects/{pid}/tasks/{tid}/unblock", {})
+        self.assertEqual(status, 200)
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(payload["status"], TaskState.READY.value)
+        self.assertTrue(payload["resumed"])
+        self.server.runner.wait(timeout_s=10.0)
+
+    def test_events_sql_filter_by_task_and_limit(self):
+        project = self.make_project("ev-filter")
+        pid = project["id"]
+        t1 = self.store.list_tasks(pid)[0]
+        t2 = self.store.add_task(pid, "t2", "developer", expected_outcome="ok")
+        self.store.add_event(pid, t1["id"], "note", {"i": 1})
+        self.store.add_event(pid, t2["id"], "note", {"i": 2})
+        self.store.add_event(pid, t1["id"], "note", {"i": 3})
+        status, payload = self.get(
+            f"/api/projects/{pid}/events?task={t1['id']}&limit=100")
+        self.assertEqual(status, 200)
+        self.assertTrue(all(e["task_id"] == t1["id"] for e in payload["events"]))
+        notes = [e["payload"]["i"] for e in payload["events"] if e["kind"] == "note"]
+        self.assertEqual(notes, [1, 3])
+        status, limited = self.get(f"/api/projects/{pid}/events?task={t1['id']}&limit=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(limited["events"]), 1)
+        self.assertEqual(limited["events"][0]["payload"]["i"], 3)
+
+    def test_telemetry_and_health_telemetry(self):
+        project = self.make_project("telemetry")
+        pid = project["id"]
+        self.store.log_inference(pid, None, "developer", "m", 512, 64, 25, "ok")
+        status, tel = self.get("/api/telemetry")
+        self.assertEqual(status, 200)
+        self.assertGreater(tel["db_bytes"], 0)
+        self.assertIn("ram_total_bytes", tel)
+        self.assertIn("ram_used_bytes", tel)
+        if tel["ram_total_bytes"] is not None:
+            self.assertGreater(tel["ram_total_bytes"], 0)
+        self.assertEqual(tel["last_prompt_tokens"], 512)
+        status, health = self.get("/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("telemetry", health)
+        self.assertGreater(health["telemetry"]["db_bytes"], 0)
+        status, detail = self.get(f"/api/projects/{pid}")
+        self.assertEqual(status, 200)
+        self.assertIn("counters", detail)
+        self.assertEqual(detail["last_prompt_tokens"], 512)
+
+    def test_static_prefix_collision_rejected(self):
+        sibling = self.tmp / "web2"
+        sibling.mkdir()
+        (sibling / "secret.txt").write_text("top-secret", encoding="utf-8")
+        req = urllib.request.Request(self.server.url + "/../web2/secret.txt")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_policy_put_accepts_project_name(self):
+        project = self.make_project("by-name-policy")
+        req = urllib.request.Request(
+            self.server.url + "/api/projects/by-name-policy/policy",
+            data=json.dumps({"max_model_calls_per_task": 7}).encode(),
+            headers={"X-APE-Token": self.server.token,
+                     "Content-Type": "application/json"}, method="PUT")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertEqual(
+            self.store.get_policy(project["id"])["max_model_calls_per_task"], 7)
+
+    def test_broker_notify_fast_push(self):
+        project = self.make_project("fast-push")
+        pid = project["id"]
+        # Use a long fallback interval to prove notify() pushes immediately.
+        self.server.broker.interval_s = 10.0
+        ws = WsTestClient("127.0.0.1", self.server.port, self.server.token)
+        self.assertTrue(ws.upgraded)
+        # Drain hello frame
+        ws.collect(timeout=1.0, until=lambda f: f["opcode"] == 1 and b'"hello"' in f["payload"])
+        t0 = time.monotonic()
+        self.post(f"/api/projects/{pid}/control", {"command": "pause"})
+        frames = ws.collect(timeout=1.5, until=lambda f: (
+            f["opcode"] == 1 and b'"command"' in f["payload"]))
+        elapsed = time.monotonic() - t0
+        self.assertTrue(frames, "no pushed event frame received")
+        self.assertLess(elapsed, 1.0)
+        ws.close()
+
 
 class TestControlAndRunner(ServerTestBase):
     def test_start_runs_project_to_completion(self):
@@ -360,7 +482,11 @@ class TestControlAndRunner(ServerTestBase):
             lambda: self.store.get_project(pid)["status"] == "paused", timeout=15)
         self.assertTrue(paused)
         ordered = self.store.list_tasks(pid)
-        self.assertEqual(ordered[0]["status"], TaskState.COMPLETED.value)
+        # Wave 2 checks should_stop both inside run_task() (cycle boundary)
+        # and between tasks (task boundary), so task 1 may pause while RUNNING
+        # or immediately after completing; task 2 must never complete.
+        self.assertIn(ordered[0]["status"],
+                      (TaskState.RUNNING.value, TaskState.COMPLETED.value))
         self.assertNotEqual(ordered[1]["status"], TaskState.COMPLETED.value)
         # control consumed back to idle
         self.assertEqual(self.client.control_state(pid)[1]["desired_state"], "idle")

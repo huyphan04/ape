@@ -13,8 +13,13 @@ Your reply MUST end with exactly ONE JSON object (bare or inside a ```json fence
 
 - {"action": "run", "command": "<shell command>", "timeout_s": <optional>}
     Run a shell command in the project workspace.
-- {"action": "read_file", "path": "<relative path>"}
+- {"action": "read_file", "path": "<relative path>", "start_line": <optional 1-based>, "end_line": <optional inclusive>}
+    Read a file (or line range) inside the workspace.
+- {"action": "edit_file", "path": "<relative path>", "old_text": "<exact text to replace>", "new_text": "<replacement text>"}
+    Preferred for modifying existing files (saves output tokens). Replaces the
+    exact matching `old_text` with `new_text`.
 - {"action": "write_file", "path": "<relative path>", "content": "<full file content>"}
+    Create a new file or replace an entire file.
 - {"action": "decompose", "tasks": [{"title": "...", "role": "developer|researcher|architect|tester|reviewer|verifier",
     "description": "...", "expected_outcome": "<measurable>", "depends_on": ["<task id or title>"]}]}
     Propose child tasks for the current task. The Orchestrator validates depth,
@@ -96,7 +101,9 @@ def system_prompt(role: str) -> str:
     return (
         "You are the single engineering agent of APE (Autonomous Project "
         "Executor), working sequentially on one task at a time inside a "
-        "designated project workspace on Windows (PowerShell available).\n\n"
+        "designated project workspace on Windows (shell is cmd.exe — use cmd "
+        "syntax such as dir /b, type, &&, 2>nul; do not use bare PowerShell "
+        "cmdlets or 2>$null unless wrapped in powershell -NoProfile -Command).\n\n"
         + instructions
         + "\n" + PROTOCOL
     )
@@ -110,7 +117,12 @@ def build_user_context(project: dict, task: dict, requirements: list[dict],
     lines: list[str] = ["# Project brief",
                         f"Name: {project['name']}",
                         f"Objective: {project['objective']}",
-                        f"Workspace: {project['workspace']}", ""]
+                        f"Workspace: {project['workspace']}"]
+    if project.get("repo_url"):
+        lines.append(f"Repository: {project['repo_url']}")
+    lines.append("")
+    if project.get("prompt"):
+        lines.extend(["# Prompt", str(project["prompt"]), ""])
     if requirements:
         lines.append("# Requirements")
         for r in requirements:

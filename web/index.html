@@ -3,15 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>APE Backend</title>
+  <title>APE Backend — Dashboard</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
-    <span class="brand">APE</span>
-    <span class="brand-sub">Autonomous Project Executor</span>
-    <span id="conn" class="conn">connecting…</span>
-    <button id="token-btn" class="btn ghost" title="set API token">token</button>
+    <div class="topbar-brand">
+      <span class="brand">APE</span>
+      <span class="brand-sub">Autonomous Project Executor</span>
+    </div>
+    <div class="topbar-pills">
+      <span id="active-project-pill" class="pill hidden" title="Active project">
+        <span class="pill-label">Project</span>
+        <span id="active-project-name" class="pill-value">—</span>
+      </span>
+      <span id="gateway-pill" class="pill" title="Strata gateway status">
+        <span id="gateway-dot" class="dot unknown"></span>
+        <span id="gateway-label" class="pill-value">gateway</span>
+      </span>
+      <span id="conn" class="conn">connecting…</span>
+      <button id="token-btn" class="btn ghost sm" type="button" title="Configure API token">token</button>
+    </div>
   </header>
 
   <nav class="sidebar" id="nav">
@@ -25,58 +37,142 @@
 
   <main id="views">
     <section id="view-overview" class="view">
-      <h2>Overview</h2>
+      <div class="view-header">
+        <h2>Overview</h2>
+      </div>
       <div class="cards" id="overview-cards"></div>
       <h3>Projects</h3>
       <div class="table-wrap"><table id="overview-projects"></table></div>
     </section>
 
     <section id="view-projects" class="view">
-      <h2>Projects</h2>
-      <div class="panel">
-        <h3>New project</h3>
-        <form id="create-form">
-          <label>Name <input id="f-name" required></label>
-          <label>Objective <input id="f-objective" required></label>
-          <label>Workspace <input id="f-workspace" required
-               placeholder="absolute path"></label>
-          <label>Requirements (one per line)
-            <textarea id="f-reqs" rows="3"></textarea></label>
-          <label>Acceptance criteria (one per line)
-            <textarea id="f-acc" rows="3"></textarea></label>
-          <button class="btn" type="submit">Create project</button>
+      <div class="view-header">
+        <h2>Projects</h2>
+      </div>
+      <div class="panel create-project-panel">
+        <div class="panel-head">
+          <div>
+            <h3>New project</h3>
+            <p class="panel-sub">Set up your app metadata, local workspace, optional repo link, and initial agent prompt.</p>
+          </div>
+        </div>
+        <form id="create-form" class="form-grid create-form-grid">
+          <label>
+            <span class="field-label">Tên app <span class="req">*</span></span>
+            <input id="f-name" required placeholder="e.g. task-manager">
+          </label>
+          <label>
+            <span class="field-label">Link folder trên máy <span class="req">*</span></span>
+            <input id="f-workspace" required placeholder="e.g. E:\projects\task-manager">
+            <span class="field-hint">Absolute path to the local workspace directory.</span>
+          </label>
+          <label class="span-2">
+            <span class="field-label">Mô tả app <span class="req">*</span></span>
+            <textarea id="f-objective" rows="2" required placeholder="Describe what the app does, its main goals, and target users…"></textarea>
+          </label>
+          <label class="span-2">
+            <span class="field-label">Link repo <span class="opt">(optional)</span></span>
+            <input id="f-repo" type="text" placeholder="https://github.com/org/repo or git@github.com:org/repo.git">
+          </label>
+          <label class="span-2">
+            <span class="field-label-row">
+              <span class="field-label">Prompt <span class="opt">(optional)</span></span>
+              <span id="f-prompt-count" class="field-hint mono">0 chars</span>
+            </span>
+            <textarea id="f-prompt" class="prompt-input" rows="5" placeholder="Write instructions, architecture constraints, or the first prompt for the agent…"></textarea>
+            <span class="field-hint">Passed to the agent inside the <code># Prompt</code> section of the project brief.</span>
+          </label>
+          <details class="span-2 advanced-fields">
+            <summary>Advanced options (Requirements &amp; Acceptance criteria)</summary>
+            <div class="form-grid advanced-grid">
+              <label class="span-2">
+                <span class="field-label">Requirements <span class="opt">(one per line)</span></span>
+                <textarea id="f-reqs" rows="3" placeholder="Optional explicit requirements…"></textarea>
+              </label>
+              <label class="span-2">
+                <span class="field-label">Acceptance criteria <span class="opt">(one per line)</span></span>
+                <textarea id="f-acc" rows="3" placeholder="Optional acceptance checks…"></textarea>
+              </label>
+            </div>
+          </details>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Create project</button>
+            <button id="create-reset-btn" class="btn ghost" type="reset">Clear</button>
+            <span id="create-msg" class="msg"></span>
+          </div>
         </form>
-        <p id="create-msg" class="msg"></p>
       </div>
       <div class="table-wrap"><table id="project-table"></table></div>
       <div id="project-detail" class="panel hidden"></div>
     </section>
 
     <section id="view-live" class="view">
-      <h2>Live Execution</h2>
-      <div class="row">
-        <label>Project
-          <select id="live-project"></select></label>
-        <span id="live-status" class="msg"></span>
+      <div class="view-header">
+        <h2>Live Execution</h2>
+        <div class="row compact">
+          <label class="inline-label">Project
+            <select id="live-project"></select></label>
+        </div>
       </div>
+
+      <div id="live-control-toolbar" class="control-toolbar"></div>
+      <span id="live-status" class="msg"></span>
+
+      <div id="live-progress" class="progress-panel"></div>
       <div class="cards" id="live-cards"></div>
-      <div class="table-wrap"><table id="live-tasks"></table></div>
-      <h3>Event log</h3>
-      <div class="table-wrap"><table id="live-events"></table></div>
+
+      <div class="section-bar">
+        <div class="tabs" role="tablist">
+          <button id="tab-tasks-table" class="tab-btn active" type="button" role="tab" aria-selected="true">Table View</button>
+          <button id="tab-tasks-dag" class="tab-btn" type="button" role="tab" aria-selected="false">DAG View</button>
+        </div>
+        <span id="live-task-count" class="muted"></span>
+      </div>
+
+      <div id="live-tasks-table-wrap" class="table-wrap">
+        <table id="live-tasks"></table>
+      </div>
+      <div id="live-dag-wrap" class="dag-wrap hidden">
+        <div class="dag-hint muted">Click any task node to inspect details, transitions, evidence, and inference calls.</div>
+        <div id="live-dag-canvas" class="dag-canvas"></div>
+      </div>
+
+      <div class="section-bar event-bar">
+        <h3>Event log</h3>
+        <div class="event-controls">
+          <select id="event-filter-task" title="Filter by task">
+            <option value="">All tasks</option>
+          </select>
+          <select id="event-filter-kind" title="Filter by event kind">
+            <option value="">All kinds</option>
+          </select>
+          <input id="event-filter-search" type="search" placeholder="Search payload…">
+          <label class="toggle-label">
+            <input id="follow-logs" type="checkbox" checked>
+            <span>Follow logs</span>
+          </label>
+          <button id="event-refresh-btn" class="btn ghost sm" type="button">Refresh</button>
+        </div>
+      </div>
+      <div id="live-events-wrap" class="table-wrap event-scroll">
+        <table id="live-events"></table>
+      </div>
     </section>
 
     <section id="view-code" class="view">
-      <h2>Code &amp; Verification</h2>
-      <div class="row">
-        <label>Project
-          <select id="code-project"></select></label>
-        <label>Git view
-          <select id="git-view">
-            <option value="status">status</option>
-            <option value="diff">diff</option>
-            <option value="log">log</option>
-            <option value="head">head</option>
-          </select></label>
+      <div class="view-header">
+        <h2>Code &amp; Verification</h2>
+        <div class="row compact">
+          <label class="inline-label">Project
+            <select id="code-project"></select></label>
+          <label class="inline-label">Git view
+            <select id="git-view">
+              <option value="status">status</option>
+              <option value="diff">diff</option>
+              <option value="log">log</option>
+              <option value="head">head</option>
+            </select></label>
+        </div>
       </div>
       <pre id="git-output" class="output"></pre>
       <h3>Evidence</h3>
@@ -86,8 +182,12 @@
     </section>
 
     <section id="view-monitor" class="view">
-      <h2>System Monitoring</h2>
+      <div class="view-header">
+        <h2>System Monitoring</h2>
+        <button id="monitor-refresh-btn" class="btn ghost sm" type="button">Refresh</button>
+      </div>
       <div class="cards" id="monitor-cards"></div>
+      <div id="monitor-bars" class="panel meter-grid hidden"></div>
       <h3>Gateway</h3>
       <pre id="monitor-strata" class="output"></pre>
       <h3>Inference usage (selected project)</h3>
@@ -95,23 +195,74 @@
     </section>
 
     <section id="view-settings" class="view">
-      <h2>Settings &amp; Policies</h2>
-      <div class="row">
-        <label>Project
-          <select id="settings-project"></select></label>
+      <div class="view-header">
+        <h2>Settings &amp; Policies</h2>
+        <div class="row compact">
+          <label class="inline-label">Project
+            <select id="settings-project"></select></label>
+        </div>
       </div>
-      <div class="table-wrap"><table id="policy-table"></table></div>
+
+      <div id="budget-counters-panel" class="panel">
+        <h3>Budget Counters</h3>
+        <div id="budget-counters" class="meter-grid"></div>
+      </div>
+
       <div class="panel">
-        <h3>Set policy value</h3>
-        <form id="policy-form">
-          <label>Key <input id="f-policy-key" required></label>
-          <label>Value <input id="f-policy-value" required></label>
+        <h3>Policy Parameters</h3>
+        <div class="table-wrap"><table id="policy-table"></table></div>
+        <p id="policy-msg" class="msg"></p>
+      </div>
+
+      <div class="panel">
+        <h3>Set policy value (raw / JSON)</h3>
+        <form id="policy-form" class="row compact">
+          <label>Key <input id="f-policy-key" required placeholder="max_model_calls_per_task"></label>
+          <label>Value <input id="f-policy-value" required placeholder="12"></label>
           <button class="btn" type="submit">Set</button>
         </form>
-        <p id="policy-msg" class="msg"></p>
       </div>
     </section>
   </main>
+
+  <!-- Slide-over Inspector Drawer -->
+  <div id="inspector-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="inspector-drawer" class="drawer hidden" aria-label="Inspector Drawer">
+    <div class="drawer-header">
+      <div>
+        <div id="inspector-subtitle" class="drawer-subtitle">INSPECTOR</div>
+        <h3 id="inspector-title" class="drawer-title">Details</h3>
+      </div>
+      <button id="inspector-close" class="btn ghost sm" type="button" title="Close (Esc)">✕</button>
+    </div>
+    <div id="inspector-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Token Modal -->
+  <div id="token-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="token-modal-title">Backend API Token</h3>
+        <button id="token-modal-close" class="btn ghost sm" type="button" title="Close">✕</button>
+      </div>
+      <p class="muted">Paste the token from <code>ape token</code> or <code>data/server.token</code>. It is verified against <code>/api/projects</code> before saving.</p>
+      <form id="token-form">
+        <label>API Token
+          <input id="token-input" type="password" autocomplete="off" placeholder="Paste X-APE-Token value">
+        </label>
+        <p id="token-msg" class="msg"></p>
+        <div class="modal-actions">
+          <button id="token-clear-btn" class="btn danger" type="button">Clear</button>
+          <div class="spacer"></div>
+          <button id="token-cancel-btn" class="btn ghost" type="button">Cancel</button>
+          <button id="token-save-btn" class="btn" type="submit">Verify &amp; Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/app.js"></script>
 </body>

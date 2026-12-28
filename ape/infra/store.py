@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import uuid
@@ -26,23 +27,44 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn: sqlite3.Connection = dbmod.connect(self.path)
         dbmod.migrate(self.conn)
+        self._tx_depth: int = 0
 
     def close(self) -> None:
         self.conn.close()
 
+    @contextlib.contextmanager
+    def transaction(self):
+        outer = self._tx_depth == 0
+        if outer and not self.conn.in_transaction:
+            self.conn.execute("BEGIN")
+        self._tx_depth += 1
+        try:
+            yield
+        except BaseException:
+            self._tx_depth -= 1
+            if outer and self.conn.in_transaction:
+                self.conn.rollback()
+            raise
+        else:
+            self._tx_depth -= 1
+            if outer and self.conn.in_transaction:
+                self.conn.commit()
+
     def execute(self, sql: str, params=()) -> sqlite3.Cursor:
         cur = self.conn.execute(sql, params)
-        self.conn.commit()
+        if not self._tx_depth:
+            self.conn.commit()
         return cur
 
     # ---------------------------------------------------------------- projects
-    def create_project(self, name: str, objective: str, workspace: str) -> dict:
+    def create_project(self, name: str, objective: str, workspace: str,
+                       repo_url: str = "", prompt: str = "") -> dict:
         pid = new_id("P")
         ts = now()
         self.execute(
-            "INSERT INTO projects(id,name,objective,workspace,status,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (pid, name, objective, str(workspace), "intake", ts, ts),
+            "INSERT INTO projects(id,name,objective,workspace,repo_url,prompt,"
+            "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, name, objective, str(workspace), repo_url, prompt, "intake", ts, ts),
         )
         return self.get_project(pid)
 
@@ -123,6 +145,14 @@ class Store:
         return self.conn.execute(
             "SELECT COUNT(*) FROM tasks WHERE project_id=?", (pid,)).fetchone()[0]
 
+    def task_counts_by_project(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for r in self.conn.execute(
+                "SELECT project_id, status, COUNT(*) FROM tasks"
+                " GROUP BY project_id, status"):
+            out.setdefault(r[0], {})[r[1]] = r[2]
+        return out
+
     def update_task(self, tid: str, **fields) -> None:
         cols = ", ".join(f"{k}=?" for k in fields)
         self.execute(f"UPDATE tasks SET {cols}, updated_at=? WHERE id=?",
@@ -138,9 +168,45 @@ class Store:
     def all_deps(self, pid: str) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         for r in self.conn.execute(
-                "SELECT task_id, depends_on FROM task_deps"):
+                "SELECT td.task_id, td.depends_on FROM task_deps td"
+                " JOIN tasks t ON t.id = td.task_id"
+                " WHERE t.project_id=?", (pid,)):
             out.setdefault(r[0], []).append(r[1])
         return out
+
+    def unblock_task(self, pid: str, tid: str) -> dict:
+        """Reset a BLOCKED or FAILED task back to READY for manual retry."""
+        with self.transaction():
+            task = self.get_task(tid)
+            if task is None or task["project_id"] != pid:
+                raise KeyError(f"task not found: {tid}")
+            frm = task["status"]
+            if frm == TaskState.BLOCKED.value:
+                self.transition(tid, TaskState.READY, "manual unblock")
+            elif frm == TaskState.FAILED.value:
+                ts = now()
+                self.execute(
+                    "INSERT INTO task_transitions(task_id,from_state,to_state,reason,at)"
+                    " VALUES(?,?,?,?,?)",
+                    (tid, frm, TaskState.READY.value, "manual unblock", ts))
+                self.execute(
+                    "UPDATE tasks SET status=?, updated_at=? WHERE id=?",
+                    (TaskState.READY.value, ts, tid))
+                self.add_event(pid, tid, "task_state",
+                               {"from": frm, "to": TaskState.READY.value,
+                                "reason": "manual unblock"})
+            else:
+                raise ValueError(
+                    f"cannot unblock task {tid} in state {frm} (must be BLOCKED or FAILED)")
+            self.execute(
+                "DELETE FROM error_signatures WHERE project_id=? AND task_id=?",
+                (pid, tid))
+            self.execute(
+                "DELETE FROM counters WHERE project_id=? AND name=?",
+                (pid, f"calls:task:{tid}"))
+            self.add_event(pid, tid, "manual_unblock",
+                           {"from": frm, "to": TaskState.READY.value})
+            return self.get_task(tid)
 
     def add_dep(self, task_id: str, depends_on: str) -> None:
         self.execute("INSERT OR IGNORE INTO task_deps(task_id,depends_on) VALUES(?,?)",
@@ -254,6 +320,16 @@ class Store:
             (tid, kind)).fetchone()
         return row[0] > 0
 
+    def project_evidence(self, pid: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM evidence WHERE project_id=? ORDER BY id", (pid,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = json.loads(d["payload"])
+            out.append(d)
+        return out
+
     # ----------------------------------------------------------- checkpoints
     def add_checkpoint(self, pid: str, tid: str | None, git_commit: str | None,
                        reason: str = "") -> int:
@@ -341,6 +417,10 @@ class Store:
             " ON CONFLICT(project_id,name) DO UPDATE SET used=used+excluded.used",
             (pid, name, by))
         return self.get_counter(pid, name)
+
+    def counters_for_project(self, pid: str) -> dict[str, int]:
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT name, used FROM counters WHERE project_id=?", (pid,))}
 
     # ---------------------------------------------------------------- control
     def control_state(self, pid: str) -> dict:

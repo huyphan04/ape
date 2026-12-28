@@ -72,6 +72,16 @@ class ExecutionRunner:
         thread.join(timeout=timeout_s)
         return not thread.is_alive()
 
+    def interrupt(self) -> None:
+        """Best-effort cancellation of any in-flight inference call."""
+        with self._lock:
+            orch = self._orch
+        if orch is not None and hasattr(orch, "strata"):
+            try:
+                orch.strata.cancel()
+            except Exception:
+                pass
+
     def close(self) -> None:
         """Shutdown the execution thread and close its store connection.
 

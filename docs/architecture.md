@@ -16,7 +16,7 @@ graph TB
     subgraph AGENT[Agent plane — ONE agent, six roles]
         RT[Sequential Agent Runtime<br/>architect/researcher/developer/<br/>tester/reviewer/verifier]
         GATE[Policy Gate<br/>vocabulary, jail, caps]
-        PROTO[Action Protocol<br/>run/read/write/decompose/<br/>claim_complete/block/noop]
+        PROTO[Action Protocol<br/>run/read/write/edit/decompose/<br/>claim_complete/block/noop]
     end
 
     subgraph ENGINES[Deterministic engines]
@@ -149,7 +149,7 @@ graph TB
         HTTP[REST + WS endpoint<br/>ThreadingHTTPServer 127.0.0.1<br/>X-APE-Token auth]
         CTL[ControlPlane<br/>desired-state + command history]
         RUN[Execution Runner<br/>one thread, own Store/Orchestrator]
-        BRK[Event Broker<br/>polls events table 0.5s]
+        BRK[Event Broker<br/>Condition push + 1.0s fallback]
     end
 
     subgraph CORE[APE core — v2.0 authority]
@@ -171,7 +171,9 @@ graph TB
 ```
 
 Control semantics (rfc-v2.1 §6): `start`/`resume` set `desired=run` and arm
-the runner; `pause` checkpoints the current operation and stops scheduling;
-`stop` cancels between tasks leaving the task state recoverable. Commands are
-last-write-wins on `desired_state` with recorded generations; both interfaces
-see the same command history.
+the runner; `pause` checkpoints the current operation and stops scheduling
+(sampled at cycle boundaries and between tasks); `stop` cancels at cycle
+boundaries and aborts in-flight Strata requests via `runner.interrupt()`,
+leaving the task state recoverable. Commands are last-write-wins on
+`desired_state` with recorded generations; both interfaces see the same
+command history.

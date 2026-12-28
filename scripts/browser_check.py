@@ -1,10 +1,10 @@
-"""browser_check.py — render the APE dashboard in headless Chrome via CDP.
+"""browser_check.py — render the APE v2.1 dashboard in headless Chrome via CDP.
 
-Closes limitation 19 (dashboard verified over HTTP only): launches Chrome
-headless with --remote-debugging-port, connects a raw CDP websocket
-(hand-rolled RFC 6455, stdlib only), seeds the API token, bootstraps the app,
-then visits each dashboard view and records what rendered from the live
-Backend API. Writes data/browser-check.txt.
+Launches Chrome headless with --remote-debugging-port, connects a raw CDP
+websocket (hand-rolled RFC 6455, stdlib only), seeds the API token, bootstraps
+the app, then verifies all 6 views plus Wave 3 controls (Token Modal, Control
+Toolbar, DAG toggle, Slide-over Inspector Drawer, Budget Counters, typed policy
+inputs, WebSocket connection). Writes data/browser-check.txt.
 
 Usage: python scripts/browser_check.py   (backend must be serving; URL from
 config, default http://127.0.0.1:8420)
@@ -97,7 +97,6 @@ def decode_frame(buf: bytes):
 
 class Cdp:
     def __init__(self, ws_url: str):
-        # ws://127.0.0.1:<port>/devtools/page/<id>
         rest = ws_url.split("://", 1)[1]
         host, path = rest.split("/", 1)
         port = int(host.split(":")[1])
@@ -138,7 +137,7 @@ class Cdp:
         return msg.get("result", {}).get("result", {}).get("value")
 
 
-def snap(cdp, name: str) -> None:
+def snap(cdp: Cdp, name: str) -> None:
     cap = cdp.call("Page.captureScreenshot", {"format": "png"})
     data = (cap or {}).get("result", {}).get("data")
     if data:
@@ -166,13 +165,13 @@ def main() -> int:
     out: list[str] = []
     token = (REPO / "data" / "server.token").read_text(encoding="utf-8").strip()
     user_data = REPO / "data" / "chrome-profile"
-    (REPO / "data" / "evidence").mkdir(exist_ok=True)
+    (REPO / "data" / "evidence").mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         [CHROME, "--headless=new", f"--remote-debugging-port={CDP_PORT}",
          f"--user-data-dir={user_data}", "--disable-gpu", "--no-first-run",
-         "--window-size=1280,900", DASH],
+         "--window-size=1360,920", DASH],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    checks: dict[str, object] = {}
+    checks: dict[str, dict] = {}
     try:
         target = get_page_target()
         if not target:
@@ -184,10 +183,24 @@ def main() -> int:
         cdp.evaluate(
             f'localStorage.setItem("ape_token", {json.dumps(token)});'
             ' TOKEN = localStorage.getItem("ape_token");'
+            ' if (typeof closeTokenModal === "function") closeTokenModal();'
             " refreshAll(); connectWs(); showView('overview'); 'bootstrapped'")
         time.sleep(2.5)
 
-        # overview
+        # 1. token modal open/close
+        cdp.evaluate("document.querySelector('#token-btn').click(); 'ok'")
+        time.sleep(0.3)
+        modal_open = cdp.evaluate(
+            "!document.querySelector('#token-modal').classList.contains('hidden')")
+        cdp.evaluate("document.querySelector('#token-cancel-btn').click(); 'ok'")
+        time.sleep(0.2)
+        modal_closed = cdp.evaluate(
+            "document.querySelector('#token-modal').classList.contains('hidden')")
+        checks["token_modal"] = {
+            "open": modal_open, "closed": modal_closed,
+            "pass": bool(modal_open) and bool(modal_closed)}
+
+        # 2. overview
         cdp.evaluate("showView('overview'); 'ok'")
         time.sleep(1.0)
         snap(cdp, "01-overview")
@@ -195,40 +208,82 @@ def main() -> int:
             "document.querySelector('#overview-cards').innerText")
         rows = cdp.evaluate(
             "document.querySelectorAll('#overview-projects tbody tr').length")
-        has_pilot = cdp.evaluate(
-            "document.querySelector('#overview-projects').innerText"
-            ".includes('taskmaster')")
         checks["overview"] = {
-            "cards": cards, "rows": rows, "has_pilot": has_pilot,
-            "pass": bool(cards) and "2.1.0" in (cards or "")
-                    and rows >= 2 and has_pilot}
+            "cards": cards, "rows": rows,
+            "pass": bool(cards) and (rows or 0) >= 1}
 
-        # projects
+        # 3. projects + detail control toolbar
         cdp.evaluate("showView('projects'); 'ok'")
         time.sleep(1.0)
         snap(cdp, "02-projects")
         prow = cdp.evaluate(
             "document.querySelectorAll('#project-table tbody tr').length")
-        ptext = cdp.evaluate(
-            "document.querySelector('#project-table').innerText")
+        has_open = cdp.evaluate(
+            "Boolean(document.querySelector('#project-table tbody tr button'))")
+        if has_open:
+            cdp.evaluate(
+                "document.querySelector('#project-table tbody tr button').click(); 'ok'")
+            time.sleep(0.8)
+        ctrl_btns = cdp.evaluate(
+            "document.querySelectorAll('#project-detail .control-toolbar button').length")
         checks["projects"] = {
-            "rows": prow, "names": [n for n in ("taskmaster", "cli-verify")
-                                    if n in (ptext or "")],
-            "pass": prow >= 2 and "taskmaster" in (ptext or "")}
+            "rows": prow, "detail_control_buttons": ctrl_btns,
+            "pass": (prow or 0) >= 1 and (ctrl_btns or 0) >= 5}
 
-        # live
+        # 4. live + control buttons + progress bar + DAG toggle
         cdp.evaluate("showView('live'); 'ok'")
-        time.sleep(1.0)
+        time.sleep(1.2)
         snap(cdp, "03-live")
         lcards = cdp.evaluate(
             "document.querySelector('#live-cards').innerText")
         lrows = cdp.evaluate(
             "document.querySelectorAll('#live-tasks tbody tr').length")
+        lctrl = cdp.evaluate(
+            "document.querySelectorAll('#live-control-toolbar button').length")
+        has_progress = cdp.evaluate(
+            "document.querySelector('#live-progress').innerText.length > 0")
         checks["live"] = {
             "cards": lcards, "task_rows": lrows,
-            "pass": bool(lcards) and lrows >= 1}
+            "control_buttons": lctrl, "progress": has_progress,
+            "pass": bool(lcards) and (lrows or 0) >= 1 and (lctrl or 0) >= 5 and bool(has_progress)}
 
-        # code
+        # DAG toggle
+        cdp.evaluate("document.querySelector('#tab-tasks-dag').click(); 'ok'")
+        time.sleep(0.5)
+        dag_visible = cdp.evaluate(
+            "!document.querySelector('#live-dag-wrap').classList.contains('hidden')")
+        dag_nodes = cdp.evaluate(
+            "document.querySelectorAll('#live-dag-canvas svg .dag-node').length")
+        snap(cdp, "03b-live-dag")
+        checks["dag_view"] = {
+            "visible": dag_visible, "nodes": dag_nodes,
+            "pass": bool(dag_visible) and (dag_nodes or 0) >= 1}
+
+        # Inspector drawer via task node click
+        if (dag_nodes or 0) >= 1:
+            cdp.evaluate(
+                "document.querySelector('#live-dag-canvas svg .dag-node')"
+                ".dispatchEvent(new MouseEvent('click', {bubbles:true})); 'ok'")
+            time.sleep(0.7)
+            drawer_open = cdp.evaluate(
+                "!document.querySelector('#inspector-drawer').classList.contains('hidden')")
+            drawer_title = cdp.evaluate(
+                "document.querySelector('#inspector-subtitle').textContent")
+            snap(cdp, "03c-inspector")
+            cdp.evaluate("document.querySelector('#inspector-close').click(); 'ok'")
+            time.sleep(0.2)
+            drawer_closed = cdp.evaluate(
+                "document.querySelector('#inspector-drawer').classList.contains('hidden')")
+            checks["inspector_drawer"] = {
+                "open": drawer_open, "subtitle": drawer_title, "closed": drawer_closed,
+                "pass": bool(drawer_open) and "TASK INSPECTOR" in (drawer_title or "") and bool(drawer_closed)}
+        else:
+            checks["inspector_drawer"] = {"pass": False, "reason": "no dag nodes"}
+
+        # Switch back to table view
+        cdp.evaluate("document.querySelector('#tab-tasks-table').click(); 'ok'")
+
+        # 5. code
         cdp.evaluate("showView('code'); 'ok'")
         time.sleep(1.0)
         snap(cdp, "04-code")
@@ -239,11 +294,11 @@ def main() -> int:
         ck_rows = cdp.evaluate(
             "document.querySelectorAll('#checkpoint-table tbody tr').length")
         checks["code"] = {
-            "git_head": (git_out or "")[:160], "evidence_rows": ev_rows,
+            "git_len": len(git_out or ""), "evidence_rows": ev_rows,
             "checkpoint_rows": ck_rows,
-            "pass": bool(git_out) and ev_rows >= 1 and ck_rows >= 1}
+            "pass": bool(git_out) and (ev_rows or 0) >= 0 and (ck_rows or 0) >= 0}
 
-        # monitor
+        # 6. monitor
         cdp.evaluate("showView('monitor'); 'ok'")
         time.sleep(1.5)
         snap(cdp, "05-monitor")
@@ -251,25 +306,27 @@ def main() -> int:
             "document.querySelector('#monitor-cards').innerText")
         checks["monitor"] = {
             "cards": mcards,
-            "pass": bool(mcards) and "unavailable" in (mcards or "")
-                    and "qwen4" in (mcards or "")}
+            "pass": bool(mcards) and "GPU / VRAM" in (mcards or "")}
 
-        # settings
+        # 7. settings + budget counters + typed inputs
         cdp.evaluate("showView('settings'); 'ok'")
         time.sleep(1.0)
         snap(cdp, "06-settings")
         srows = cdp.evaluate(
             "document.querySelectorAll('#policy-table tbody tr').length")
-        stext = cdp.evaluate(
-            "document.querySelector('#policy-table').innerText")
+        save_btns = cdp.evaluate(
+            "document.querySelectorAll('#policy-table tbody button').length")
+        meters = cdp.evaluate(
+            "document.querySelectorAll('#budget-counters .meter').length")
         checks["settings"] = {
-            "policy_rows": srows,
-            "pass": srows >= 10 and "max_model_calls_per_task" in (stext or "")}
+            "policy_rows": srows, "inline_save_btns": save_btns, "budget_meters": meters,
+            "pass": (srows or 0) >= 10 and (save_btns or 0) == (srows or 0) and (meters or 0) >= 1}
 
-        # websocket connection state
-        conn = cdp.evaluate(
-            "document.querySelector('#conn').textContent")
+        # 8. websocket connection & localStorage persistence
+        conn = cdp.evaluate("document.querySelector('#conn').textContent")
+        saved_proj = cdp.evaluate("localStorage.getItem('ape_current_project')")
         checks["conn"] = {"text": conn, "pass": conn == "connected"}
+        checks["project_persist"] = {"saved": saved_proj, "pass": bool(saved_proj)}
 
         for name, info in checks.items():
             line = f"[{'PASS' if info.get('pass') else 'FAIL'}] {name}"

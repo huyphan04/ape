@@ -10,10 +10,13 @@ Stdlib only (ADR-002, ADR-009): http.server + hand-rolled RFC 6455 framing.
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import json
+import os
 import secrets
 import struct
+import sys
 import threading
 import time
 import urllib.parse
@@ -110,20 +113,61 @@ class WsClient:
             self.wfile.flush()
 
 
+def system_ram_bytes() -> tuple[int | None, int | None]:
+    """Return (total_bytes, used_bytes) using stdlib only, or (None, None)."""
+    try:
+        if sys.platform == "win32":
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total = int(stat.ullTotalPhys)
+                used = total - int(stat.ullAvailPhys)
+                return total, used
+        elif os.path.exists("/proc/meminfo"):
+            info: dict[str, int] = {}
+            with open("/proc/meminfo", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0] in ("MemTotal:", "MemAvailable:"):
+                        info[parts[0]] = int(parts[1]) * 1024
+            if "MemTotal:" in info and "MemAvailable:" in info:
+                total = info["MemTotal:"]
+                return total, total - info["MemAvailable:"]
+    except OSError:
+        pass
+    return None, None
+
+
 # ------------------------------------------------------------------- broker
 class EventBroker:
     """Polls the events table and broadcasts new rows to WebSocket clients.
 
     WebSocket is delivery only: persistent truth is the events table plus the
-    REST snapshot endpoints (rfc-v2.1 §5).
+    REST snapshot endpoints (rfc-v2.1 §5). In-process writers call notify()
+    for <10ms push latency; interval_s serves as a fallback poll for external
+    CLI writers.
     """
 
-    def __init__(self, db_path: Path | str, interval_s: float = 0.5):
+    def __init__(self, db_path: Path | str, interval_s: float = 1.0):
         self.store = Store(db_path)  # own connection: polling runs off-thread
         self.interval_s = interval_s
         self._clients: list[WsClient] = []
         self._clients_lock = threading.Lock()
         self._poll_lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._wake_seq = 0
         self._last_id = self._max_id()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -146,35 +190,48 @@ class EventBroker:
         with self._clients_lock:
             return list(self._clients)
 
+    def notify(self) -> None:
+        """Wake the broker loop immediately for in-process DB writes."""
+        with self._cond:
+            self._wake_seq += 1
+            self._cond.notify_all()
+
     def broadcast(self, obj: dict) -> None:
         for client in self.clients:
             try:
                 client.send(obj)
-            except OSError:
+            except Exception:
                 self.unregister(client)
+
+    def _poll_once(self) -> list[dict]:
+        with self._poll_lock:
+            rows = self.store.conn.execute(
+                "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 500",
+                (self._last_id,)).fetchall()
+            out = []
+            for row in rows:
+                d = dict(row)
+                self._last_id = int(d["id"])
+                payload = d["payload"]
+                try:
+                    payload = json.loads(payload)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+                out.append({"type": "event", "id": d["id"],
+                            "project_id": d["project_id"],
+                            "task_id": d["task_id"], "kind": d["kind"],
+                            "payload": payload, "at": d["at"]})
+        return out
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            with self._poll_lock:
-                rows = self.store.conn.execute(
-                    "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 500",
-                    (self._last_id,)).fetchall()
-                out = []
-                for row in rows:
-                    d = dict(row)
-                    self._last_id = int(d["id"])
-                    payload = d["payload"]
-                    try:
-                        payload = json.loads(payload)
-                    except (json.JSONDecodeError, TypeError):
-                        pass
-                    out.append({"type": "event", "id": d["id"],
-                                "project_id": d["project_id"],
-                                "task_id": d["task_id"], "kind": d["kind"],
-                                "payload": payload, "at": d["at"]})
-            for obj in out:
+            with self._cond:
+                seen = self._wake_seq
+            for obj in self._poll_once():
                 self.broadcast(obj)
-            self._stop.wait(self.interval_s)
+            with self._cond:
+                if not self._stop.is_set() and self._wake_seq == seen:
+                    self._cond.wait(timeout=self.interval_s)
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -182,6 +239,7 @@ class EventBroker:
 
     def stop(self) -> None:
         self._stop.set()
+        self.notify()
         if self._thread:
             self._thread.join(timeout=2)
         with self._clients_lock:
@@ -196,7 +254,7 @@ class ApeServer:
                   web_dir: Path | str | None = None,
                   strata_url: str | None = None, strata_key: str | None = None,
                   token: str | None = None, store: Store | None = None,
-                  broker_interval_s: float = 0.5):
+                  broker_interval_s: float = 1.0):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.host = host
@@ -238,6 +296,42 @@ class ApeServer:
                               control=ControlPlane(store),
                               make_engine=ExecutionEngine,
                               make_lock=LockFile)
+
+    def notify(self) -> None:
+        """Wake the event broker for immediate WebSocket push."""
+        self.broker.notify()
+
+    def telemetry(self) -> dict:
+        """Collect real stdlib telemetry: RAM, SQLite DB/WAL sizes, tokens."""
+        ram_total, ram_used = system_ram_bytes()
+        db_path = self.data_dir / "ape.db"
+        wal_path = self.data_dir / "ape.db-wal"
+        db_bytes = db_path.stat().st_size if db_path.exists() else 0
+        wal_bytes = wal_path.stat().st_size if wal_path.exists() else 0
+        last_prompt_tokens = None
+        max_context_tokens = DEFAULTS.get("max_context_tokens")
+        with self.store_lock:
+            row = self.store.conn.execute(
+                "SELECT project_id, prompt_tokens FROM inference_calls"
+                " WHERE prompt_tokens IS NOT NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                last_prompt_tokens = row["prompt_tokens"]
+                policy = self.store.get_policy(row["project_id"])
+                if "max_context_tokens" in policy:
+                    max_context_tokens = policy["max_context_tokens"]
+            elif self.runner.active_pid:
+                policy = self.store.get_policy(self.runner.active_pid)
+                if "max_context_tokens" in policy:
+                    max_context_tokens = policy["max_context_tokens"]
+        return {
+            "ram_total_bytes": ram_total,
+            "ram_used_bytes": ram_used,
+            "db_bytes": db_bytes,
+            "wal_bytes": wal_bytes,
+            "last_prompt_tokens": last_prompt_tokens,
+            "max_context_tokens": max_context_tokens,
+        }
 
     # -------------------------------------------------------------- serve
     INTERRUPTED = ("RUNNING", "TESTING", "REVIEWING", "VERIFYING",
@@ -370,6 +464,15 @@ class ApeHandler(BaseHTTPRequestHandler):
     # The API store connection is shared by handler threads; requests are
     # serialized with `store_lock`. The runner and broker own separate
     # connections, and the WebSocket read loop runs outside the lock.
+    def _lookup_project(self, pid_or_name: str) -> dict | None:
+        project = self.ape.store.get_project(pid_or_name)
+        if project is None:
+            try:
+                project = self.ape.store.resolve_project(pid_or_name)
+            except KeyError:
+                return None
+        return project
+
     def do_GET(self):
         path, query = self._parsed()
         if path == "/api/health":
@@ -381,6 +484,17 @@ class ApeHandler(BaseHTTPRequestHandler):
             return self._error(401, "missing or invalid X-APE-Token")
         if path == "/ws":
             return self.route_ws()
+        if path == "/api/telemetry":
+            return self._send_json(200, self.ape.telemetry())
+        segs = self._segments(path)
+        # Keep potentially slow git subprocesses outside store_lock.
+        if len(segs) == 4 and segs[:2] == ["api", "projects"] and segs[3] == "git":
+            with self.ape.store_lock:
+                project = self._lookup_project(segs[2])
+            if project is None:
+                return self._error(404, f"project not found: {segs[2]}")
+            view = (query.get("view") or ["status"])[0]
+            return self._send_json(200, self.ape.git_view(project, view))
         with self.ape.store_lock:
             return self._dispatch_get(path, query)
 
@@ -388,21 +502,18 @@ class ApeHandler(BaseHTTPRequestHandler):
         if path == "/api/projects":
             return self.route_projects_list()
         segs = self._segments(path)
-        if segs and segs[0] == "api" and segs[1] == "projects":
+        if segs and segs[0] == "api" and len(segs) >= 2 and segs[1] == "projects":
             if len(segs) == 2:
                 return self._error(404, "unknown project")
             pid = segs[2]
-            project = self.ape.store.get_project(pid)
-            if project is None:
-                try:
-                    project = self.ape.store.resolve_project(pid)
-                except KeyError:
-                    project = None
+            project = self._lookup_project(pid)
             if project is None:
                 return self._error(404, f"project not found: {pid}")
             if len(segs) == 3:
                 return self.route_project_detail(project)
             sub = segs[3]
+            if sub == "tasks" and len(segs) == 5:
+                return self.route_task_detail(project, segs[4])
             return self.route_project_sub(project, sub, query)
         return self._error(404, f"unknown route: {path}")
 
@@ -419,12 +530,7 @@ class ApeHandler(BaseHTTPRequestHandler):
             return self.route_project_create()
         if len(segs) >= 4 and segs[:2] == ["api", "projects"]:
             pid = segs[2]
-            project = self.ape.store.get_project(pid)
-            if project is None:
-                try:
-                    project = self.ape.store.resolve_project(pid)
-                except KeyError:
-                    project = None
+            project = self._lookup_project(pid)
             if project is None:
                 return self._error(404, f"project not found: {pid}")
             sub = segs[3]
@@ -433,6 +539,8 @@ class ApeHandler(BaseHTTPRequestHandler):
                 return self.route_control(project, body)
             if sub == "recover":
                 return self.route_recover(project)
+            if sub == "tasks" and len(segs) == 6 and segs[5] == "unblock":
+                return self.route_task_unblock(project, segs[4])
             return self._error(404, f"unknown sub-route: {sub}")
         return self._error(404, f"unknown route: {path}")
 
@@ -446,7 +554,7 @@ class ApeHandler(BaseHTTPRequestHandler):
     def _dispatch_put(self, path: str) -> None:
         segs = self._segments(path)
         if len(segs) == 4 and segs[:2] == ["api", "projects"] and segs[3] == "policy":
-            project = self.ape.store.get_project(segs[2])
+            project = self._lookup_project(segs[2])
             if project is None:
                 return self._error(404, f"project not found: {segs[2]}")
             return self.route_policy_put(project, self._read_body())
@@ -456,7 +564,8 @@ class ApeHandler(BaseHTTPRequestHandler):
     def route_health(self, query) -> None:
         out = {"service": "ape", "version": __version__,
                "data_dir": str(self.ape.data_dir),
-               "execution_active": self.ape.runner.active_pid}
+               "execution_active": self.ape.runner.active_pid,
+               "telemetry": self.ape.telemetry()}
         if query.get("strata"):
             try:
                 out["strata"] = self.ape.strata().health()
@@ -465,15 +574,11 @@ class ApeHandler(BaseHTTPRequestHandler):
         self._send_json(200, out)
 
     def route_projects_list(self) -> None:
-        counts = {}
+        counts = self.ape.store.task_counts_by_project()
         projects = []
         for p in self.ape.store.list_projects():
-            tasks = self.ape.store.list_tasks(p["id"])
-            by = {}
-            for t in tasks:
-                by[t["status"]] = by.get(t["status"], 0) + 1
-            counts[p["id"]] = {"total": len(tasks), "by_status": by}
-            projects.append({**p, "counts": counts[p["id"]]})
+            c = counts.get(p["id"], {"total": 0, "by_status": {}})
+            projects.append({**p, "counts": c})
         self._send_json(200, {"projects": projects})
 
     def route_project_create(self) -> None:
@@ -481,6 +586,8 @@ class ApeHandler(BaseHTTPRequestHandler):
         name = str(body.get("name", "")).strip()
         objective = str(body.get("objective", "")).strip()
         workspace = str(body.get("workspace", "")).strip()
+        repo_url = str(body.get("repo_url", "") or "").strip()
+        prompt = str(body.get("prompt", "") or "").strip()
         if not name or not objective or not workspace:
             return self._error(400, "name, objective and workspace are required")
         ws_path = Path(workspace)
@@ -491,9 +598,14 @@ class ApeHandler(BaseHTTPRequestHandler):
                                        name, objective, workspace,
                                        requirements=body.get("requirements") or None,
                                        acceptance=body.get("acceptance") or None,
+                                       repo_url=repo_url,
+                                       prompt=prompt,
                                        make_engine=ExecutionEngine)
+        except ValueError as exc:
+            return self._error(400, str(exc))
         except Exception as exc:
             return self._error(422, "intake failed", str(exc))
+        self.ape.notify()
         self._send_json(201, project)
 
     def route_project_detail(self, project: dict) -> None:
@@ -502,35 +614,87 @@ class ApeHandler(BaseHTTPRequestHandler):
         by_status = {}
         for t in tasks:
             by_status[t["status"]] = by_status.get(t["status"], 0) + 1
+        row = self.ape.store.conn.execute(
+            "SELECT prompt_tokens FROM inference_calls"
+            " WHERE project_id=? AND prompt_tokens IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
         self._send_json(200, {
             "project": project,
             "task_counts": {"total": len(tasks), "by_status": by_status},
             "usage": self.ape.store.inference_usage(pid),
+            "counters": self.ape.store.counters_for_project(pid),
+            "last_prompt_tokens": row["prompt_tokens"] if row else None,
             "control": self.ape.control.state(pid),
             "last_checkpoint": self.ape.store.last_checkpoint(pid),
             "active_execution": self.ape.runner.active_pid == pid,
         })
 
+    def route_task_detail(self, project: dict, tid: str) -> None:
+        pid = project["id"]
+        task = self.ape.store.get_task(tid)
+        if task is None or task["project_id"] != pid:
+            return self._error(404, f"task not found: {tid}")
+        err_rows = [dict(r) for r in self.ape.store.conn.execute(
+            "SELECT * FROM error_signatures WHERE project_id=? AND task_id=?"
+            " ORDER BY last_at DESC", (pid, tid))]
+        inf_rows = [dict(r) for r in self.ape.store.conn.execute(
+            "SELECT * FROM inference_calls WHERE project_id=? AND task_id=?"
+            " ORDER BY id DESC LIMIT 20", (pid, tid))]
+        self._send_json(200, {
+            "task": task,
+            "deps": self.ape.store.task_deps(tid),
+            "transitions": self.ape.store.transitions(tid),
+            "evidence": self.ape.store.task_evidence(tid),
+            "error_signatures": err_rows,
+            "inference_calls": inf_rows,
+        })
+
+    def route_task_unblock(self, project: dict, tid: str) -> None:
+        pid = project["id"]
+        task = self.ape.store.get_task(tid)
+        if task is None or task["project_id"] != pid:
+            return self._error(404, f"task not found: {tid}")
+        try:
+            result = self.ape.store.unblock_task(pid, tid)
+        except KeyError as exc:
+            return self._error(404, str(exc).strip("'\""))
+        except ValueError as exc:
+            return self._error(400, str(exc))
+        resumed = False
+        active = self.ape.runner.active_pid
+        if active is None:
+            try:
+                self.ape.control.command(
+                    pid, "resume", source="unblock",
+                    reason=f"auto-resume after unblock {tid}")
+                self.ape.runner.start(pid)
+                resumed = True
+            except (KeyError, RunnerBusy):
+                resumed = False
+        result["resumed"] = resumed
+        self.ape.notify()
+        self._send_json(200, result)
+
     def route_project_sub(self, project: dict, sub: str, query) -> None:
         pid = project["id"]
         if sub == "tasks":
-            tasks = []
-            for t in self.ape.store.list_tasks(pid):
-                tasks.append({**t, "deps": self.ape.store.task_deps(t["id"])})
+            deps_map = self.ape.store.all_deps(pid)
+            tasks = [{**t, "deps": deps_map.get(t["id"], [])}
+                     for t in self.ape.store.list_tasks(pid)]
             return self._send_json(200, {"tasks": tasks})
         if sub == "deps":
             return self._send_json(200, {"deps": self.ape.store.all_deps(pid)})
         if sub == "events":
             after = int((query.get("after") or ["0"])[0])
-            limit = int((query.get("limit") or ["50"])[0])
-            task = (query.get("task") or [None])[0]
-            events = []
+            limit = max(1, int((query.get("limit") or ["50"])[0]))
+            task = (query.get("task") or [None])[0] or None
             rows = self.ape.store.conn.execute(
-                "SELECT * FROM events WHERE project_id=? AND id > ? ORDER BY id ASC",
-                (pid, after)).fetchall()
-            if task:
-                rows = [r for r in rows if r["task_id"] == task]
-            for r in rows[-limit:]:
+                "SELECT * FROM events WHERE project_id=? AND id > ?"
+                " AND (? IS NULL OR task_id=?)"
+                " ORDER BY id DESC LIMIT ?",
+                (pid, after, task, task, limit)).fetchall()
+            events = []
+            for r in reversed(rows):
                 d = dict(r)
                 try:
                     d["payload"] = json.loads(d["payload"])
@@ -540,9 +704,8 @@ class ApeHandler(BaseHTTPRequestHandler):
             return self._send_json(200, {"events": events, "cursor":
                                           events[-1]["id"] if events else after})
         if sub == "evidence":
-            return self._send_json(200, {"evidence": [
-                e for t in self.ape.store.list_tasks(pid)
-                for e in self.ape.store.task_evidence(t["id"])]})
+            return self._send_json(200, {
+                "evidence": self.ape.store.project_evidence(pid)})
         if sub == "checkpoints":
             rows = [dict(r) for r in self.ape.store.conn.execute(
                 "SELECT * FROM checkpoints WHERE project_id=? ORDER BY id", (pid,))]
@@ -574,17 +737,22 @@ class ApeHandler(BaseHTTPRequestHandler):
         active = self.ape.runner.active_pid
         if kind in ("start", "resume"):
             if active and active != pid:
+                self.ape.notify()
                 return self._error(409, "another project execution is active",
                                     f"active={active} requested={pid}")
             try:
                 self.ape.runner.start(pid)
             except RunnerBusy as exc:
+                self.ape.notify()
                 return self._error(409, "another project execution is active",
                                     str(exc))
         elif kind in ("pause", "stop"):
             if not active or active != pid:
                 # nothing in flight: apply the command immediately (status only)
                 self._apply_idle_control(project)
+            elif kind == "stop":
+                self.ape.runner.interrupt()
+        self.ape.notify()
         return self._send_json(200, {"command": kind, "control": state,
                                       "active_execution": self.ape.runner.active_pid})
 
@@ -606,6 +774,7 @@ class ApeHandler(BaseHTTPRequestHandler):
             notes = orch.recover(project)
         finally:
             orch.store.close()
+        self.ape.notify()
         self._send_json(200, {"recovered": notes})
 
     def route_policy_put(self, project: dict, body: dict) -> None:
@@ -621,9 +790,9 @@ class ApeHandler(BaseHTTPRequestHandler):
 
     def route_static(self, path: str) -> None:
         rel = path.lstrip("/") or "index.html"
-        target = (self.ape.web_dir / rel).resolve()
         web = self.ape.web_dir.resolve()
-        if not str(target).startswith(str(web)) or not target.is_file():
+        target = (web / rel).resolve()
+        if not target.is_relative_to(web) or not target.is_file():
             return self._error(404, f"unknown file: {rel}")
         ext = target.suffix.lower()
         ctype = STATIC_TYPES.get(ext, "application/octet-stream")

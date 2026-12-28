@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 2  # v2: + control table (desired-state commands)
+SCHEMA_VERSION = 3  # v3: + projects.repo_url, projects.prompt
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name       TEXT NOT NULL,
     objective  TEXT NOT NULL,
     workspace  TEXT NOT NULL,
+    repo_url   TEXT NOT NULL DEFAULT '',
+    prompt     TEXT NOT NULL DEFAULT '',
     status     TEXT NOT NULL DEFAULT 'intake',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -157,7 +159,10 @@ CREATE TABLE IF NOT EXISTS control (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, id);
+CREATE INDEX IF NOT EXISTS idx_events_project_task ON events(project_id, task_id, id);
 CREATE INDEX IF NOT EXISTS idx_evidence_task ON evidence(task_id, kind);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_project ON checkpoints(project_id, id);
+CREATE INDEX IF NOT EXISTS idx_inference_project ON inference_calls(project_id, id);
 """
 
 
@@ -183,5 +188,22 @@ def migrate(conn: sqlite3.Connection) -> int:
         conn.commit()
         return SCHEMA_VERSION
     version = int(row["value"])
-    # future migrations branch here on `version`; none yet.
+    if version < 3:
+        cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if "repo_url" not in cols:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''"
+            )
+        if "prompt" not in cols:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN prompt TEXT NOT NULL DEFAULT ''"
+            )
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key='schema_version'",
+            (str(SCHEMA_VERSION),),
+        )
+        conn.commit()
+        return SCHEMA_VERSION
     return version

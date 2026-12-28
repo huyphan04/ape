@@ -148,11 +148,14 @@ class Orchestrator:
                 break
             lock.acquire(active[0]["id"], active[0]["role"])
             try:
-                self._run_task(project, active[0], limits, lock)
+                applied = self._run_task(project, active[0], limits, lock)
             finally:
                 lock.release()
             executed += 1
-        while True:
+            if applied:
+                control_applied = applied
+                break
+        while not control_applied:
             self.store.refresh_ready(pid)
             task = self.store.next_ready(pid)
             if task is None:
@@ -165,10 +168,13 @@ class Orchestrator:
                 break
             lock.acquire(task["id"], task["role"])
             try:
-                self._run_task(project, task, limits, lock)
+                applied = self._run_task(project, task, limits, lock)
             finally:
                 lock.release()
             executed += 1
+            if applied:
+                control_applied = applied
+                break
         # final project gate (skipped when control applied: paused/stopped)
         if control_applied:
             status = self.store.get_project(pid)["status"]
@@ -179,7 +185,7 @@ class Orchestrator:
 
     # ---------------------------------------------------------- task cycle
     def _run_task(self, project: dict, task: dict, limits: dict,
-                  lock: AgentLock) -> None:
+                  lock: AgentLock) -> str:
         pid, tid = project["id"], task["id"]
         engine = self.engine_for(project)
         agent = AgentRuntime(self.store, self.strata, engine, self.policy)
@@ -190,6 +196,10 @@ class Orchestrator:
         attempt = 0
         max_attempts = int(limits["max_retries_per_signature"]) + 1
 
+        def should_stop() -> str:
+            desired = self.control.state(pid)["desired_state"]
+            return desired if desired in ("paused", "stopped") else ""
+
         while attempt < max_attempts:
             task = self.store.get_task(tid)  # fresh
             if task["status"] == TaskState.READY.value:
@@ -198,33 +208,40 @@ class Orchestrator:
             elif task["status"] == TaskState.RECOVERING.value:
                 self.store.transition(tid, TaskState.RUNNING,
                                       f"retry attempt {attempt + 1}")
+            self.store.set_project_status(pid, "active")
             start = time.monotonic()
             self.store.add_checkpoint(pid, tid, base_commit,
                                       f"task start checkpoint attempt {attempt + 1}")
-            outcome = agent.run_task(project, task, limits, retry_note=retry_note)
+            outcome = agent.run_task(project, task, limits,
+                                     retry_note=retry_note,
+                                     should_stop=should_stop)
             lock.heartbeat()
             self.store.add_event(pid, tid, "task_cycle_end", {
                 "outcome": outcome.outcome, "detail": outcome.detail[:1000],
                 "cycles": outcome.cycles, "attempt": attempt + 1,
                 "duration_s": round(time.monotonic() - start, 1)})
 
+            if outcome.outcome in ("paused", "stopped"):
+                # Control plane requested pause/stop: leave task state
+                # recoverable and apply control without marking FAILED/BLOCKED.
+                return self._sample_control(project) or outcome.outcome
             if outcome.outcome == "complete":
                 done = self._completion_pipeline(project, task, engine, base_commit)
                 if done:
-                    return
+                    return ""
                 # pipeline failed -> fall through to retry/blocked handling
             elif outcome.outcome == "blocked":
                 self.store.transition(tid, TaskState.BLOCKED,
                                       f"agent blocked: {outcome.detail[:300]}")
                 self.store.add_evidence(pid, tid, "verification", False,
                                         "agent blocked", {"detail": outcome.detail})
-                return
+                return ""
             elif outcome.outcome == "context":
                 self.store.transition(tid, TaskState.BLOCKED,
                                       f"context insufficient: {outcome.detail[:300]}")
                 self.store.add_checkpoint(pid, tid, engine.head_commit(),
                                           "context exhaustion checkpoint")
-                return
+                return ""
             elif outcome.outcome == "gateway":
                 self.store.transition(tid, TaskState.FAILED,
                                       f"gateway failure: {outcome.detail[:300]}")
@@ -237,7 +254,7 @@ class Orchestrator:
                 self.store.add_checkpoint(pid, tid, engine.head_commit(),
                                           "budget exhaustion checkpoint")
                 # budget exhaustion: safe stop; continue with other tasks
-                return
+                return ""
 
             # failure path: retry budget with changed diagnosis.
             # authorize() compares the NEW diagnosis against the stored one
@@ -262,7 +279,8 @@ class Orchestrator:
                                   f"retry exhausted: {why}")
             self.store.add_event(pid, tid, "blocked", {"why": why,
                                                         "diagnosis": diagnosis})
-            return
+            return ""
+        return ""
 
     # --------------------------------------------------- completion pipeline
     def _completion_pipeline(self, project: dict, task: dict,
@@ -313,7 +331,8 @@ class Orchestrator:
         # --- VERIFYING
         self.store.transition(tid, TaskState.VERIFYING, "quality gate passed")
         verifier = VerificationEngine(self.store, engine)
-        vresult = verifier.verify_task(project, self.store.get_task(tid))
+        vresult = verifier.verify_task(project, self.store.get_task(tid),
+                                       base_commit=base_commit)
         self.store.add_event(pid, tid, "verification_done",
                               {"passed": vresult.passed, "checks": vresult.checks})
         if vresult.passed:
@@ -334,9 +353,7 @@ class Orchestrator:
             files = [l.strip() for l in result.stdout.splitlines() if l.strip()]
         else:
             files = []
-        untracked = [f for f in engine.changed_files()
-                     if engine.run(f"git ls-files --error-unmatch \"{f}\"",
-                                    timeout_s=15, internal=True).exit_code != 0]
+        untracked = engine.untracked_files()
         seen = set(files)
         return files + [f for f in untracked if f not in seen]
 

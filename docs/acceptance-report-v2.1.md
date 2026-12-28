@@ -22,8 +22,10 @@ the current layered tree (`ape/domain`, `ape/app`, `ape/infra`, `ape/delivery`).
 | `tests/test_server.py` | REST, auth, control, runner, WebSocket, CLI-over-API |
 
 Suite evolution: 82 (v2.0 handoff) → 92 (mission tests) → 125 (v2.1 control
-plane + backend service). Full-suite runs: `data/test-run-v21-base.txt` (5
-pre-existing defects), `data/test-run-v21-fix.txt` (125 OK after defect fixes),
+plane + backend service) → **148** (Wave 1–3 fixes, `edit_file`/line-range
+`read_file`, Keep-Alive/fast cancel, unblock/detail/telemetry API). Full-suite
+runs: `data/test-run-v21-base.txt` (5 pre-existing defects),
+`data/test-run-v21-fix.txt` (125 OK after defect fixes),
 `data/test-run-v21-layered.txt` (125 OK after the layered migration).
 
 ## Acceptance criteria
@@ -58,10 +60,11 @@ pre-existing defects), `data/test-run-v21-fix.txt` (125 OK after defect fixes),
 
 ## Verification method
 
-- **Unit/scenario tests**: `python -m unittest discover -s tests` → 125 OK
-  (`data/test-run-v21-layered.txt`).
+- **Unit/scenario tests**: `python -m unittest discover -s tests` → **148/148 OK**
+  (latest Wave 1–3 verification, 2026-12-28).
 - **Layer enforcement**: `python scripts/check_layers.py` → exit 0, clean R1-R4.
-- **Smoke**: `python scripts/smoke_v21.py` → 33 OK (`data/smoke-v21.txt`).
+- **Smoke**: `python scripts/smoke_v21.py` → **40 OK** (0 failures, 0 errors).
+- **Browser check**: `python scripts/browser_check.py` → **11/11 PASS** (Chrome CDP).
 - **Adapter tests**: fake in-process gateway; no gateway required.
 - **Live drive** (2026-12-28): real Strata at `192.168.1.200:8080`, real serve on
   `127.0.0.1:8420` over the production data dir, CLI client mode, dashboard
@@ -76,8 +79,9 @@ pre-existing defects), `data/test-run-v21-fix.txt` (125 OK after defect fixes),
 - AC-24 pilot evidence was recorded at pilot completion (2026-12-27); the live
   drive re-confirmed the completed pilot through the API rather than re-running
   the Go build end-to-end.
-- Dashboard rendered in a browser: **unverified** (limitations 19) — served and
-  fetched over HTTP, not rendered.
+- Dashboard rendered in a browser: **verified** (**11/11 PASS** via Chrome CDP
+  on 2026-12-28 covering Token modal, controls, DAG view, Inspector drawer, and
+  all 6 views; limitations 19).
 - Strata binds the LAN interface (pre-existing infrastructure; APE does not
   widen it) — security.md §2.
 - Context estimation is a `chars//4` heuristic, not the gateway tokenizer.

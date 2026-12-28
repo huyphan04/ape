@@ -24,19 +24,22 @@ project/task/route, 409 conflicting control, 422 intake failure.
 
 | Method | Route | Notes |
 |---|---|---|
-| GET | `/api/health` | `{service, version, data_dir, execution_active}`; `?strata=1` adds `strata` health probe |
-| GET | `/api/projects` | `projects[]` with per-project task counts |
+| GET | `/api/health` | `{service, version, data_dir, execution_active, telemetry}`; `?strata=1` adds `strata` health probe. `telemetry` includes real stdlib RAM, DB/WAL bytes, `last_prompt_tokens`, `max_context_tokens` |
+| GET | `/api/telemetry` | authenticated telemetry endpoint (same real stdlib RAM, DB/WAL bytes, context utilization fields) |
+| GET | `/api/projects` | `projects[]` with per-project task counts (single aggregated query) |
 | POST | `/api/projects` | `{name, objective, workspace, requirements[], acceptance[]}` → 201 + project row |
-| GET | `/api/projects/<id>` | project + `task_counts` + `usage` + `control` + `last_checkpoint` + `active_execution` |
-| GET | `/api/projects/<id>/tasks` | tasks with `deps[]` |
-| GET | `/api/projects/<id>/deps` | `{deps: {task_id: [depends_on]}}` |
-| GET | `/api/projects/<id>/events` | `?after=<event id>&limit=&task=`; returns `{events[], cursor}` |
-| GET | `/api/projects/<id>/evidence` | evidence rows (test_run / review / verification) |
+| GET | `/api/projects/<id>` | project + `task_counts` + `usage` + `control` + `last_checkpoint` + `active_execution` + `counters` + `last_prompt_tokens` |
+| GET | `/api/projects/<id>/tasks` | tasks with `deps[]` (project-scoped `all_deps`) |
+| GET | `/api/projects/<id>/tasks/<tid>` | `{task, deps, transitions, evidence, error_signatures, inference_calls}` (latest 20 inference calls) |
+| POST | `/api/projects/<id>/tasks/<tid>/unblock` | reset `BLOCKED`/`FAILED` task to `READY`, clear task error signatures and `calls:task:<tid>` counter, emit `manual_unblock` |
+| GET | `/api/projects/<id>/deps` | `{deps: {task_id: [depends_on]}}` (filtered by project) |
+| GET | `/api/projects/<id>/events` | `?after=<event id>&limit=&task=`; SQL-filtered and bounded, returns `{events[], cursor}` |
+| GET | `/api/projects/<id>/evidence` | evidence rows (test_run / review / verification, single project query) |
 | GET | `/api/projects/<id>/checkpoints` | checkpoint rows |
-| GET | `/api/projects/<id>/git` | `?view=status|diff|log|head` through the Execution Engine inside the workspace |
+| GET | `/api/projects/<id>/git` | `?view=status|diff|log|head` through the Execution Engine inside the workspace (runs outside `store_lock`) |
 | GET | `/api/projects/<id>/inference` | `{calls, prompt_tokens, completion_tokens}` |
 | GET | `/api/projects/<id>/policy` | effective limits (defaults merged with stored overrides) |
-| PUT | `/api/projects/<id>/policy` | `{key: value}`; unknown key → 400 |
+| PUT | `/api/projects/<id>/policy` | `{key: value}`; unknown key → 400; resolves project by id or name |
 | POST | `/api/projects/<id>/control` | `{command: start|pause|resume|stop, reason?, source?}` |
 | GET | `/api/projects/<id>/control` | `{desired_state, generation, reason, updated_at}` |
 | POST | `/api/projects/<id>/recover` | `{recovered: [notes]}` |
@@ -50,10 +53,8 @@ Project id resolution: exact id first, then name (same rule as the CLI).
 - `start` / `resume` — set `desired=run`; the runner spawns (or re-arms) the
   Orchestrator loop. A `start` on a second project while one execution is
   active returns 409.
-- `pause` — the loop stops scheduling and checkpoints the current operation
-  (`pause checkpoint`); project status `paused`; desired reset to `idle`.
-- `stop` — safe cancellation between tasks; the in-flight task keeps its state;
-  project status `stopped`; desired reset to `idle`.
+- `pause` — sampled at **cycle boundaries** (and between tasks); checkpoints the current operation (`pause checkpoint`); project status `paused`; desired reset to `idle`.
+- `stop` — sampled at cycle boundaries and triggers `runner.interrupt()` to abort any in-flight Strata socket immediately; the in-flight task keeps its state; project status `stopped`; desired reset to `idle`.
 - When no execution is in flight, `pause`/`stop` apply immediately as a status
   change (recorded as `control_applied` with `source: idle-apply`).
 - Every command is recorded as an `event` of kind `command` with source,
@@ -72,16 +73,18 @@ Project id resolution: exact id first, then name (same rule as the CLI).
   client `close` (opcode 8) is echoed. Client text/binary frames are ignored —
   the stream is server-to-client delivery.
 - Reconnect: refetch `GET /api/projects/<id>` (or `/events?after=<cursor>`) and
-  resume streaming. The broker polls the events table every 0.5 s; the `events`
-  table is the durable record, the socket is only delivery.
+  resume streaming. The broker uses `threading.Condition` + `notify()` for
+  immediate in-process push with a `1.0 s` fallback poll for external CLI
+  writers; the `events` table is the durable record, the socket is only
+  delivery.
 
 ## Event kinds broadcast
 
 Written by the core and the backend: `command`, `control_applied`, `task_state`,
-`retry`, `blocked`, `recovered`, `lock_reclaimed`, `testing_done`, `review_done`,
-`verification_done`, `gateway_error`, `parse_error`, `no_progress`,
-`action_rejected`, `run_finished`, plus execution-engine kinds (`run`,
-`read_file`, `write_file`, `git`, ...).
+`retry`, `blocked`, `manual_unblock`, `recovered`, `lock_reclaimed`, `testing_done`,
+`review_done`, `verification_done`, `gateway_error`, `parse_error`, `no_progress`,
+`action_rejected`, `run_finished`, plus execution-engine kinds (`command`,
+`file_read`, `file_write` with optional `op: "edit"`, `git`, ...).
 
 ## Example session
 

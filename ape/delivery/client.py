@@ -62,9 +62,10 @@ class ApiClient:
         return self.request("GET", "/api/projects")
 
     def create_project(self, name, objective, workspace, requirements=None,
-                       acceptance=None):
+                       acceptance=None, repo_url="", prompt=""):
         return self.request("POST", "/api/projects", {
             "name": name, "objective": objective, "workspace": workspace,
+            "repo_url": repo_url, "prompt": prompt,
             "requirements": requirements or [], "acceptance": acceptance or []})
 
     def project(self, pid):

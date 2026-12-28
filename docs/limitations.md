@@ -9,10 +9,11 @@ Labeled honestly per mission §5.5. Anything unverified is marked **unverified**
    not the gateway's tokenizer. It can only over- or under-estimate by a
    factor; the 5% headroom band absorbs normal variance. **Unverified** against
    real tokenizer counts at the boundary.
-3. **Cancellation is cooperative.** A timed-out inference abandons the worker
-   thread and raises `GatewayTimeout`; the underlying HTTP read is closed by
-   socket timeout, not by an abort controller. Strata may finish generating the
-   abandoned request. With 1 slot this rarely matters.
+3. **Cancellation aborts sockets cooperatively.** `StrataAdapter` uses
+   `http.client` Keep-Alive connections and `cancel()` sets a wake event and
+   closes the active socket so the client unblocks quickly (`<0.5s` verified in
+   `test_fast_cancel`). Strata itself may still finish generating the abandoned
+   request on its single slot.
 4. **DSH conversation creation from APE is not wired.** The host API exists
    (`sessionController.create/prompt`, verified live via cordis_inspect — see
    `dsh-conversation-findings.md`), but APE recovers from SQLite alone and does
@@ -40,44 +41,46 @@ Labeled honestly per mission §5.5. Anything unverified is marked **unverified**
     actions; operators raise it per project (pilot uses 8192).
 12. **Git identity** for checkpoint commits: configured per-workspace by
     intake (`ape@local`); no global identity assumed.
-13. **No-progress fingerprints are kind-coarse.** `action_fingerprint` used to
-    dump the whole action JSON, so `read_file`s of distinct paths produced
-    distinct fingerprints and a read-only loop never stalled — the pilot API
-    task burned 40/60/80-cycle budgets re-reading the same files. The fix
-    collapses `read_file`/`run` to their kind (write_file/decompose keep a
-    per-target digest). Residual trade-off: every `run` command shares one
-    fingerprint, so alternating legitimate commands (go build → go test) can
-    trip the bounded single recovery attempt; that is accepted, not silent.
+13. **No-progress fingerprints refined (previously kind-coarse).**
+    `action_fingerprint` now hashes a short `sha1` of the command for `run` and
+    path (+ optional line span) for `read_file`, so alternating legitimate
+    commands (e.g. `go build` → `go test`) no longer trip `no_progress`. To
+    keep preventing read-only loops (pilot defect T-456a765f20),
+    `NoProgressTracker` also tracks `read_only_streak` and stalls after
+    `max(4, 2 * threshold)` consecutive cycles with unchanged `diff_hash` and
+    `test_state`.
 
 ## v2.1 additions (Backend service)
 
-14. **Broker polls; it does not push.** The event broker polls the `events`
-    table every 0.5 s. Event delivery latency is up to one poll interval plus
-    broadcast time; ordering is by event id. The socket is delivery only —
-    durability lives in the table (ADR-009).
-15. **Pause/stop granularity is task boundaries.** Control is sampled between
-    tasks; a pause issued mid-inference applies when the current task cycle
-    ends. A single-task project with no further eligible tasks completes
-    before a late pause is sampled. Documented in rfc-v2.1 §6, not hidden.
+14. **Broker pushes in-process; polls as fallback.** `EventBroker` wakes on a
+    `threading.Condition` via `notify()` for immediate in-process push, with a
+    `1.0 s` fallback poll for external CLI writers. Event ordering is by event
+    id; durability lives in the `events` table (ADR-009).
+15. **Pause/stop granularity is cycle boundaries.** `AgentRuntime.run_task()`
+    checks `should_stop` at the start of each cycle, and `stop` calls
+    `runner.interrupt()` (`StrataAdapter.cancel()`) to abort an in-flight
+    inference socket. Control is also sampled between tasks.
 16. **WebSocket read loop is minimal.** Client frames other than ping/close
     are ignored (the stream is server-to-client); fragmentation is not
     reassembled. Sufficient for the dashboard and tests; a full client
     implementation would need continuation handling.
 17. **SQLite thread model.** One API connection shared by handler threads,
-    serialized per request by `store_lock`; runner and broker own separate
-    connections (`check_same_thread=False`). File-level contention is handled
-    by WAL + busy_timeout. Single-user local scale; not a cluster design.
+    serialized per request by `store_lock` (`git_view` now runs outside
+    `store_lock`); runner and broker own separate connections
+    (`check_same_thread=False`). File-level contention is handled by WAL +
+    busy_timeout. Single-user local scale; not a cluster design.
 18. **WS token in the query string.** Browsers cannot set headers on the
     upgrade request, so the token rides in `?token=`. It is not logged (handler
     logging is silenced), but any process with access to connection metadata
     could see it. Accepted for a loopback-bound local service.
 19. **Dashboard browser render verified 2026-12-28.** `scripts/browser_check.py`
-    drives headless Chrome over CDP (hand-rolled RFC 6455 client): token seeded,
-    app bootstrapped, all six views visited. Result in `data/browser-check.txt`:
-    7/7 PASS — overview, projects, live, code, monitor, and settings render from
-    live API data; the WebSocket reports connected; GPU/RAM/context metrics are
-    marked unavailable instead of fabricated. (Previously: verified over HTTP
-    only; no headless browser in the audited toolchain.)
-20. **Metrics pages mark availability honestly.** GPU/VRAM, RAM, and context
-    utilization are not exposed through the Backend API; the dashboard shows
-    "unavailable" instead of fabricating them (mission: no fake metrics).
+    drives headless Chrome over CDP (hand-rolled RFC 6455 client): token modal,
+    control toolbar, DAG view toggle, Inspector drawer, and all six views
+    visited. Result: **11/11 PASS** (Token modal, overview, projects, live,
+    DAG view, Inspector drawer, code, monitor, settings, connection, project
+    persistence).
+20. **Metrics pages mark availability honestly.** System RAM, `ape.db` + WAL
+    sizes, and context utilization (`last_prompt_tokens / max_context_tokens`)
+    are now exposed via `/api/health` and `/api/telemetry` using stdlib.
+    GPU/VRAM is still not exposed through the Backend API and remains marked
+    "unavailable" instead of fabricated (mission: no fake metrics).

@@ -30,12 +30,10 @@ def failure_signature(role: str, action, result_summary: str = "") -> str:
 def action_fingerprint(action) -> str:
     """Fingerprint of a proposed action (for repeat detection).
 
-    Coarse by design: the action kind, plus a short payload digest only for
-    kinds whose argument is the work product (write_file, decompose). The
-    read-only kinds (read_file, run) collapse to their kind alone, so repeated
-    reads or commands with no write or claim trip the no-progress detector.
-    (Pilot defect T-456a765f20: 40+ cycles re-reading the same files under
-    distinct paths never stalled because each path was a distinct fingerprint.)
+    Includes a short digest of the command/path for `run` and `read_file` so
+    distinct commands (e.g. `go build` -> `go test`) do not collide. Repeated
+    read-only loops across distinct paths are bounded separately by
+    NoProgressTracker's read-only streak limit.
     Accepts a raw action dict or an ape.agent.Action instance.
     """
     if isinstance(action, dict):
@@ -44,8 +42,19 @@ def action_fingerprint(action) -> str:
     else:  # Action dataclass
         kind = str(getattr(action, "kind", "?"))
         payload = getattr(action, "payload", {}) or {}
-    if kind in ("read_file", "run", "claim_complete", "block", "noop"):
+    if kind in ("claim_complete", "block", "noop"):
         return kind
+    if kind == "run":
+        cmd = " ".join(str(payload.get("command") or "").split())
+        return f"run|{hashlib.sha1(cmd.encode('utf-8')).hexdigest()[:10]}"
+    if kind == "read_file":
+        path = str(payload.get("path") or "")
+        span = f"{payload.get('start_line', '')}:{payload.get('end_line', '')}"
+        target = (f"{path}|{span}"
+                  if (payload.get("start_line") is not None
+                      or payload.get("end_line") is not None)
+                  else path)
+        return f"read_file|{hashlib.sha1(target.encode('utf-8')).hexdigest()[:10]}"
     target = (payload.get("path") or payload.get("command")
               or payload.get("reason") or payload.get("summary")
               or json.dumps(payload, sort_keys=True, default=str)[:200])
@@ -89,20 +98,37 @@ class RetryBudget:
 
 
 class NoProgressTracker:
-    """Two consecutive cycles with no measurable change = stalled.
+    """Consecutive cycles with no measurable change = stalled.
 
     The fingerprint covers task state, git diff hash, test results, error
     signatures, completed subtasks, and the last action fingerprint.
+    In addition, `read_only_streak` counts consecutive cycles where neither
+    `diff_hash` nor `test_state` changed; reaching `max(4, 2 * threshold)`
+    also reports stalled (bounding read-only loops across distinct paths).
     """
 
     def __init__(self, threshold: int):
         self.threshold = threshold
         self.history: list[str] = []
+        self.read_only_streak: int = 0
+        self._last_progress_state: tuple[str, str] | None = None
 
-    def record(self, fingerprint: str) -> bool:
+    def record(self, fingerprint: str, *, diff_hash: str | None = None,
+               test_state: str | None = None) -> bool:
         """Returns True when the cycle count at this fingerprint reaches the
-        threshold (i.e. the fingerprint repeated `threshold` times in a row)."""
+        threshold (i.e. the fingerprint repeated `threshold` times in a row)
+        or when consecutive cycles without diff_hash/test_state changes reach
+        `max(4, 2 * threshold)`."""
         self.history.append(fingerprint)
+        if diff_hash is not None or test_state is not None:
+            cur = (diff_hash or "", test_state or "")
+            if self._last_progress_state is not None and cur == self._last_progress_state:
+                self.read_only_streak += 1
+            else:
+                self._last_progress_state = cur
+                self.read_only_streak = 0
+            if self.threshold and self.read_only_streak >= max(4, 2 * self.threshold):
+                return True
         if len(self.history) >= self.threshold:
             tail = self.history[-self.threshold:]
             if len(set(tail)) == 1:

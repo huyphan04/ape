@@ -95,13 +95,22 @@ class ExecutionEngine:
         return result
 
     # --------------------------------------------------------------- files
-    def read_file(self, path: str, task_id: str | None = None) -> str:
+    def read_file(self, path: str, task_id: str | None = None,
+                  start_line: int | None = None,
+                  end_line: int | None = None) -> str:
         resolved = self.resolve(path)
         content = resolved.read_text(encoding="utf-8", errors="replace")
+        if start_line is not None or end_line is not None:
+            lines = content.splitlines()
+            s = max(1, start_line) if start_line is not None else 1
+            e = min(len(lines), end_line) if end_line is not None else len(lines)
+            out = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
+        else:
+            out = content
         self._record("file_read", task_id, {
             "path": str(resolved), "size": len(content),
             "sha1": hashlib.sha1(content.encode()).hexdigest()})
-        return content
+        return out
 
     def write_file(self, path: str, content: str,
                    task_id: str | None = None) -> FileOp:
@@ -112,6 +121,26 @@ class ExecutionEngine:
                     sha1=hashlib.sha1(content.encode()).hexdigest())
         self._record("file_write", task_id, {"path": op.path, "size": op.size,
                                              "sha1": op.sha1})
+        return op
+
+    def edit_file(self, path: str, old_text: str, new_text: str,
+                  task_id: str | None = None) -> FileOp:
+        resolved = self.resolve(path)
+        content = resolved.read_text(encoding="utf-8", errors="replace")
+        if not old_text:
+            raise ValueError(f"old_text must be non-empty for edit_file on {path}")
+        count = content.count(old_text)
+        if count == 0:
+            raise ValueError(f"old_text not found in {path}")
+        if count > 1:
+            raise ValueError(
+                f"old_text is ambiguous in {path}: found {count} occurrences")
+        updated = content.replace(old_text, new_text, 1)
+        resolved.write_text(updated, encoding="utf-8")
+        op = FileOp(path=str(resolved), kind="edit", size=len(updated),
+                    sha1=hashlib.sha1(updated.encode()).hexdigest())
+        self._record("file_write", task_id, {"path": op.path, "size": op.size,
+                                             "sha1": op.sha1, "op": "edit"})
         return op
 
     def exists(self, path: str) -> bool:
@@ -163,11 +192,34 @@ class ExecutionEngine:
             diff = ""
         return hashlib.sha1((status + "\n" + diff).encode("utf-8", errors="replace")).hexdigest()[:16]
 
+    def untracked_files(self) -> list[str]:
+        try:
+            proc = subprocess.run(
+                ["git", "ls-files", "--others", "--exclude-standard"],
+                cwd=str(self.workspace), capture_output=True, text=True,
+                timeout=15, shell=False)
+            if proc.returncode != 0:
+                return []
+            return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        except (OSError, subprocess.SubprocessError):
+            return []
+
     def commit_all(self, message: str, task_id: str | None = None,
                    internal: bool = False) -> str | None:
-        self.git("add -A", task_id=task_id, internal=internal)
-        result = self.git(f'commit -m "{message}" --allow-empty', task_id=task_id,
-                          internal=internal)
-        if result.ok:
+        add_proc = subprocess.run(
+            ["git", "add", "-A"],
+            cwd=str(self.workspace), capture_output=True, text=True,
+            timeout=120, encoding="utf-8", errors="replace", shell=False)
+        self._record("git", task_id, {
+            "args": "add -A", "exit_code": add_proc.returncode,
+            "internal": internal})
+        commit_proc = subprocess.run(
+            ["git", "commit", "-m", message, "--allow-empty"],
+            cwd=str(self.workspace), capture_output=True, text=True,
+            timeout=120, encoding="utf-8", errors="replace", shell=False)
+        self._record("git", task_id, {
+            "args": ["commit", "-m", message, "--allow-empty"],
+            "exit_code": commit_proc.returncode, "internal": internal})
+        if commit_proc.returncode == 0:
             return self.head_commit()
         return None

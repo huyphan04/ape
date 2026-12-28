@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ape.domain import dag
 from ape.domain.antirecursion import (NoProgressTracker, action_fingerprint,
@@ -21,7 +23,7 @@ from ape.domain.ports import (ExecutionBackend, GatewayError,
                                WorkspaceEscape)
 from ape.domain.roles import build_user_context, system_prompt
 
-KNOWN_ACTIONS = {"run", "read_file", "write_file", "decompose",
+KNOWN_ACTIONS = {"run", "read_file", "edit_file", "write_file", "decompose",
                 "claim_complete", "block", "noop"}
 
 FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
@@ -59,11 +61,21 @@ def _tool_call_to_action(func: str, body: str) -> dict | None:
             except ValueError:
                 pass
         return action
+    if "old_text" in params and "new_text" in params and "path" in params:
+        return {"action": "edit_file", "path": params["path"],
+                "old_text": params["old_text"], "new_text": params["new_text"]}
     if "content" in params and "path" in params:
         return {"action": "write_file", "path": params["path"],
                 "content": params["content"]}
     if "path" in params:
-        return {"action": "read_file", "path": params["path"]}
+        action = {"action": "read_file", "path": params["path"]}
+        for key in ("start_line", "end_line"):
+            if key in params:
+                try:
+                    action[key] = int(params[key])
+                except ValueError:
+                    pass
+        return action
     if name in ("claim_complete", "complete", "done", "finish"):
         return {"action": "claim_complete",
                 "summary": params.get("summary") or body.strip()[:500]}
@@ -236,7 +248,7 @@ class AgentRuntime:
             if timeout > float(limits["max_command_duration_s"]):
                 return False, (f"command timeout {timeout}s exceeds policy "
                                f"max_command_duration_s")
-        elif action.kind in ("read_file", "write_file"):
+        elif action.kind in ("read_file", "write_file", "edit_file"):
             path = str(action.payload.get("path") or "").strip()
             if not path:
                 return False, f"{action.kind} without path"
@@ -246,6 +258,11 @@ class AgentRuntime:
                 return False, f"workspace jail: {exc}"
             if action.kind == "write_file" and "content" not in action.payload:
                 return False, "write_file without content"
+            if action.kind == "edit_file":
+                if not str(action.payload.get("old_text") or ""):
+                    return False, "edit_file without non-empty old_text"
+                if "new_text" not in action.payload:
+                    return False, "edit_file without new_text"
         elif action.kind == "decompose":
             tasks = action.payload.get("tasks")
             if not isinstance(tasks, list) or not tasks:
@@ -277,11 +294,44 @@ class AgentRuntime:
             return text, sig
         if action.kind == "read_file":
             try:
-                content = self.engine.read_file(str(action.payload["path"]), task_id=tid)
-                return f"--- {action.payload['path']} ({len(content)} chars) ---\n{content[-12000:]}", None
+                start_line = action.payload.get("start_line")
+                end_line = action.payload.get("end_line")
+                if start_line is not None:
+                    start_line = int(start_line)
+                if end_line is not None:
+                    end_line = int(end_line)
+                content = self.engine.read_file(
+                    str(action.payload["path"]), task_id=tid,
+                    start_line=start_line, end_line=end_line)
+                total_lines = content.count("\n") + (
+                    1 if content and not content.endswith("\n") else 0)
+                if len(content) > 16000:
+                    body = (content[:16000]
+                            + f"\n... [truncated at 16000/{len(content)} chars; "
+                            f"{total_lines} lines total — use start_line/end_line]")
+                else:
+                    body = content
+                return (f"--- {action.payload['path']} ({len(content)} chars, "
+                        f"{total_lines} lines) ---\n{body}"), None
             except FileNotFoundError:
                 return (f"FILE_NOT_FOUND: {action.payload['path']} does not exist "
                         f"yet. Create it with write_file if it is needed.", None)
+            except WorkspaceEscape as exc:
+                return f"WORKSPACE_ESCAPE: {exc}", failure_signature(task["role"], action)
+        if action.kind == "edit_file":
+            try:
+                op = self.engine.edit_file(
+                    str(action.payload["path"]),
+                    str(action.payload["old_text"]),
+                    str(action.payload["new_text"]),
+                    task_id=tid)
+                return f"edited {op.path} ({op.size} bytes, sha1={op.sha1[:12]})", None
+            except FileNotFoundError:
+                return (f"FILE_NOT_FOUND: {action.payload['path']} does not exist. "
+                        f"Create it with write_file if it is needed.",
+                        failure_signature(task["role"], action))
+            except ValueError as exc:
+                return f"EDIT_FAILED: {exc}", failure_signature(task["role"], action)
             except WorkspaceEscape as exc:
                 return f"WORKSPACE_ESCAPE: {exc}", failure_signature(task["role"], action)
         if action.kind == "write_file":
@@ -300,50 +350,57 @@ class AgentRuntime:
         title_to_id: dict[str, str] = {}
         created: list[str] = []
         errors: list[str] = []
-        # pass 1: create tasks (no edges yet)
-        for spec in specs:
-            if not isinstance(spec, dict) or not spec.get("title"):
-                errors.append(f"task spec without title: {spec!r}"[:200])
-                continue
-            new = self.store.add_task(
-                pid, str(spec["title"]), str(spec.get("role") or "developer"),
-                description=str(spec.get("description") or ""),
-                expected_outcome=str(spec.get("expected_outcome") or ""),
-                requirement_id=task.get("requirement_id"),
-                parent_id=task["id"], depth=depth)
-            title_to_id[str(spec["title"])] = new["id"]
-            created.append(new["id"])
-        # pass 2: resolve dependency edges (titles from this batch or existing ids)
-        for spec in specs:
-            if not isinstance(spec, dict) or not spec.get("title"):
-                continue
-            new_id = title_to_id.get(str(spec["title"]))
-            if new_id is None:
-                continue
-            for dep in spec.get("depends_on") or []:
-                dep_id = title_to_id.get(str(dep)) or (
-                    str(dep) if self.store.get_task(str(dep)) else None)
-                if dep_id is None:
-                    errors.append(f"unknown dependency {dep!r} for {spec['title']!r}")
-                else:
-                    self.store.add_dep(new_id, dep_id)
-        # pass 3: validate the whole project DAG with the new edges
-        all_tasks = self.store.list_tasks(pid)
-        all_deps = self.store.all_deps(pid)
-        dag_errors = dag.validate_dag(
-            all_tasks, all_deps,
-            int(limits["max_decomposition_depth"]),
-            int(limits["max_tasks_per_project"]))
-        if dag_errors:
-            # roll back created tasks (delete deps + tasks)
-            for cid in created:
-                self.store.execute("DELETE FROM task_deps WHERE task_id=? OR depends_on=?",
-                                   (cid, cid))
-                self.store.execute("DELETE FROM tasks WHERE id=?", (cid,))
-            self.store.add_event(pid, task["id"], "decompose_rejected",
-                                 {"errors": dag_errors, "created": created})
-            return ("DECOMPOSE_REJECTED:\n" + "\n".join(dag_errors)), \
-                failure_signature(task["role"], action, "dag")
+        tx = (self.store.transaction()
+              if hasattr(self.store, "transaction") else nullcontext())
+        with tx:
+            # pass 1: create tasks (no edges yet)
+            for spec in specs:
+                if not isinstance(spec, dict) or not spec.get("title"):
+                    errors.append(f"task spec without title: {spec!r}"[:200])
+                    continue
+                new = self.store.add_task(
+                    pid, str(spec["title"]), str(spec.get("role") or "developer"),
+                    description=str(spec.get("description") or ""),
+                    expected_outcome=str(spec.get("expected_outcome") or ""),
+                    requirement_id=task.get("requirement_id"),
+                    parent_id=task["id"], depth=depth,
+                    test_command=spec.get("test_command") or task.get("test_command"))
+                title_to_id[str(spec["title"])] = new["id"]
+                created.append(new["id"])
+            # pass 2: resolve dependency edges (titles from this batch or existing ids)
+            for spec in specs:
+                if not isinstance(spec, dict) or not spec.get("title"):
+                    continue
+                new_id = title_to_id.get(str(spec["title"]))
+                if new_id is None:
+                    continue
+                for dep in spec.get("depends_on") or []:
+                    existing = self.store.get_task(str(dep))
+                    dep_id = title_to_id.get(str(dep)) or (
+                        str(dep)
+                        if (existing and existing.get("project_id") == pid)
+                        else None)
+                    if dep_id is None:
+                        errors.append(f"unknown dependency {dep!r} for {spec['title']!r}")
+                    else:
+                        self.store.add_dep(new_id, dep_id)
+            # pass 3: validate the whole project DAG with the new edges
+            all_tasks = self.store.list_tasks(pid)
+            all_deps = self.store.all_deps(pid)
+            dag_errors = dag.validate_dag(
+                all_tasks, all_deps,
+                int(limits["max_decomposition_depth"]),
+                int(limits["max_tasks_per_project"]))
+            if dag_errors:
+                # roll back created tasks (delete deps + tasks)
+                for cid in created:
+                    self.store.execute("DELETE FROM task_deps WHERE task_id=? OR depends_on=?",
+                                       (cid, cid))
+                    self.store.execute("DELETE FROM tasks WHERE id=?", (cid,))
+                self.store.add_event(pid, task["id"], "decompose_rejected",
+                                     {"errors": dag_errors, "created": created})
+                return ("DECOMPOSE_REJECTED:\n" + "\n".join(dag_errors)), \
+                    failure_signature(task["role"], action, "dag")
         self.store.add_event(pid, task["id"], "decompose",
                              {"created": created, "depth": depth})
         return (f"decomposed into {len(created)} tasks: {', '.join(created)}"
@@ -351,7 +408,8 @@ class AgentRuntime:
 
     # ----------------------------------------------------------------- loop
     def run_task(self, project: dict, task: dict, limits: dict,
-                 retry_note: str = "") -> CycleOutcome:
+                 retry_note: str = "",
+                 should_stop: Callable[[], str] | None = None) -> CycleOutcome:
         pid, tid = project["id"], task["id"]
         role = task["role"]
         tracker = NoProgressTracker(int(limits["no_progress_threshold"]))
@@ -367,6 +425,13 @@ class AgentRuntime:
         siblings = [t for t in self.store.list_tasks(pid) if t["id"] != tid]
 
         while cycles < max_calls:
+            # ---- control check
+            if should_stop is not None:
+                stop_reason = should_stop()
+                if stop_reason in ("paused", "stopped"):
+                    return CycleOutcome(stop_reason,
+                                        f"control requested: {stop_reason}",
+                                        cycles, "control")
             # ---- budgets
             task_calls = self.policy.bump(pid, f"calls:task:{tid}")
             proj_calls = self.policy.bump(pid, "calls:project")
@@ -503,7 +568,8 @@ class AgentRuntime:
                 test_state = str(ev[-1]["passed"]) + str(ev[-1]["id"])
             fp = NoProgressTracker.compute(self.store, project, task, diff_after,
                                            test_state, action_fingerprint(action))
-            stalled = tracker.record(fp)
+            stalled = tracker.record(fp, diff_hash=diff_after,
+                                     test_state=test_state)
 
             # checkpoint on measurable change
             if changed:
@@ -519,6 +585,7 @@ class AgentRuntime:
                 if stall_recoveries == 0:
                     stall_recoveries += 1
                     tracker.history.clear()
+                    tracker.read_only_streak = 0
                     last_result = ("[no-progress detector] Two consecutive cycles produced no "
                                    "measurable change. One bounded recovery attempt is allowed: "
                                    "diagnose the blocker and take a DIFFERENT action, or block "
