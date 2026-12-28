@@ -11,6 +11,7 @@ Usage: python scripts/browser_check.py   (backend must be serving on 8420)
 
 from __future__ import annotations
 
+import base64
 import json
 import socket
 import struct
@@ -132,6 +133,14 @@ class Cdp:
         return msg.get("result", {}).get("result", {}).get("value")
 
 
+def snap(cdp, name: str) -> None:
+    cap = cdp.call("Page.captureScreenshot", {"format": "png"})
+    data = (cap or {}).get("result", {}).get("data")
+    if data:
+        (REPO / "data" / "evidence" / f"{name}.png").write_bytes(
+            base64.b64decode(data))
+
+
 def get_page_target(timeout_s: float = 15.0) -> str | None:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -152,6 +161,7 @@ def main() -> int:
     out: list[str] = []
     token = (REPO / "data" / "server.token").read_text(encoding="utf-8").strip()
     user_data = REPO / "data" / "chrome-profile"
+    (REPO / "data" / "evidence").mkdir(exist_ok=True)
     proc = subprocess.Popen(
         [CHROME, "--headless=new", f"--remote-debugging-port={CDP_PORT}",
          f"--user-data-dir={user_data}", "--disable-gpu", "--no-first-run",
@@ -175,6 +185,7 @@ def main() -> int:
         # overview
         cdp.evaluate("showView('overview'); 'ok'")
         time.sleep(1.0)
+        snap(cdp, "01-overview")
         cards = cdp.evaluate(
             "document.querySelector('#overview-cards').innerText")
         rows = cdp.evaluate(
@@ -190,6 +201,7 @@ def main() -> int:
         # projects
         cdp.evaluate("showView('projects'); 'ok'")
         time.sleep(1.0)
+        snap(cdp, "02-projects")
         prow = cdp.evaluate(
             "document.querySelectorAll('#project-table tbody tr').length")
         ptext = cdp.evaluate(
@@ -202,6 +214,7 @@ def main() -> int:
         # live
         cdp.evaluate("showView('live'); 'ok'")
         time.sleep(1.0)
+        snap(cdp, "03-live")
         lcards = cdp.evaluate(
             "document.querySelector('#live-cards').innerText")
         lrows = cdp.evaluate(
@@ -213,6 +226,7 @@ def main() -> int:
         # code
         cdp.evaluate("showView('code'); 'ok'")
         time.sleep(1.0)
+        snap(cdp, "04-code")
         git_out = cdp.evaluate(
             "document.querySelector('#git-output').textContent")
         ev_rows = cdp.evaluate(
@@ -227,6 +241,7 @@ def main() -> int:
         # monitor
         cdp.evaluate("showView('monitor'); 'ok'")
         time.sleep(1.5)
+        snap(cdp, "05-monitor")
         mcards = cdp.evaluate(
             "document.querySelector('#monitor-cards').innerText")
         checks["monitor"] = {
@@ -237,6 +252,7 @@ def main() -> int:
         # settings
         cdp.evaluate("showView('settings'); 'ok'")
         time.sleep(1.0)
+        snap(cdp, "06-settings")
         srows = cdp.evaluate(
             "document.querySelectorAll('#policy-table tbody tr').length")
         stext = cdp.evaluate(
