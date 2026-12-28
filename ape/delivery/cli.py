@@ -25,7 +25,7 @@ def open_store(args) -> Store:
     return Store(data_dir / "ape.db")
 
 
-def build_strata(args, store: Store | None = None) -> StrataAdapter:
+def build_strata(args) -> StrataAdapter:
     cfg = load_config()
     url = args.strata_url or cfg["strata_url"]
     key = args.strata_key or strata_api_key(cfg)
@@ -36,7 +36,7 @@ def make_orchestrator(args) -> Orchestrator:
     store = open_store(args)
     data_dir = Path(args.data_dir) if getattr(args, "data_dir", None) else DATA_DIR
     policy = Policy(store)
-    strata = build_strata(args, store)
+    strata = build_strata(args)
     return Orchestrator(store, policy, strata, data_dir,
                         make_engine=ExecutionEngine, make_lock=LockFile)
 

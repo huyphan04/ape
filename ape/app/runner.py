@@ -72,16 +72,13 @@ class ExecutionRunner:
         thread.join(timeout=timeout_s)
         return not thread.is_alive()
 
-    def shutdown(self, timeout_s: float = 5.0) -> None:
-        with self._lock:
-            thread = self._thread
-        if thread and thread.is_alive():
-            self.server.control.command(self._pid or "", "stop",
-                                         source="service-shutdown")
-            thread.join(timeout=timeout_s)
-
     def close(self) -> None:
-        """Shutdown the execution thread and close its store connection."""
+        """Shutdown the execution thread and close its store connection.
+
+        The stop command writes the API store connection shared with the
+        handler threads, so it is issued under the server's store_lock (the
+        only lock-order edge: store_lock -> runner._lock, never the reverse).
+        """
         with self._lock:
             thread = self._thread
             orch = self._orch
@@ -89,8 +86,9 @@ class ExecutionRunner:
             pid = self._pid
             if pid:
                 try:
-                    self.server.control.command(pid, "stop",
-                                                source="service-shutdown")
+                    with self.server.store_lock:
+                        self.server.control.command(pid, "stop",
+                                                    source="service-shutdown")
                 except Exception:
                     pass
             thread.join(timeout=5.0)

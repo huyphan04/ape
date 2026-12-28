@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ape.infra import db as dbmod
-from ape.domain.fsm import LEGAL_TRANSITIONS, TaskState, is_legal, task_state
+from ape.domain.fsm import TaskState, is_legal
 
 
 def now() -> str:

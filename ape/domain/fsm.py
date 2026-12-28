@@ -42,13 +42,6 @@ LEGAL_TRANSITIONS: dict[str, set[str]] = {
     TaskState.CANCELLED: set(),
 }
 
-TERMINAL = {TaskState.COMPLETED, TaskState.CANCELLED}
-
-
-def task_state(value: str) -> TaskState:
-    return TaskState(value)
-
-
 def is_legal(frm: str, to: str) -> bool:
     if frm == to:
         return True

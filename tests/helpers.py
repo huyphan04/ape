@@ -172,7 +172,6 @@ def make_orchestrator(env: dict, server: FakeStrataServer | None = None,
     for proj in store.list_projects():
         for k, v in policy_overrides.items():
             orch.policy.set_limit(proj["id"], k, v)
-    orch._policy_overrides = policy_overrides
     return orch
 
 
@@ -185,7 +184,3 @@ def project_with_policy(orch: Orchestrator, name: str, objective: str,
                               str(workspace), make_engine=ExecutionEngine)
     orch.policy.store.snapshot_policy(project["id"], limits)
     return project
-
-
-def scripted(project: dict, *actions: dict) -> list:
-    return [json.dumps(a) for a in actions]

@@ -12,6 +12,7 @@ from typing import Callable
 
 from ape.app.agent import AgentRuntime
 from ape.app.control import ControlPlane
+from ape.app.intake import detect_test_command, detect_toolchain
 from ape.app.antislop import quality_gate
 from ape.app.verify import VerificationEngine
 from ape.domain.antirecursion import RetryBudget
@@ -56,7 +57,6 @@ class Orchestrator:
     def project_test_command(self, project: dict, task: dict | None) -> str | None:
         if task and task.get("test_command"):
             return task["test_command"]
-        from ape.app.intake import detect_test_command, detect_toolchain
         ws = Path(project["workspace"])
         return detect_test_command(ws, detect_toolchain(ws))
 
@@ -169,8 +169,6 @@ class Orchestrator:
             finally:
                 lock.release()
             executed += 1
-            # heartbeat after each task
-            lock_path_tmp = None  # lock released; heartbeat only matters while held
         # final project gate (skipped when control applied: paused/stopped)
         if control_applied:
             status = self.store.get_project(pid)["status"]

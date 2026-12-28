@@ -97,16 +97,3 @@ def topo_order(tasks: list[dict], deps: dict[str, list[str]]) -> list[str]:
     if len(order) != len(tasks):
         raise DagError("cycle detected during topological sort")
     return order
-
-
-def max_reachable_depth(tasks: list[dict], deps: dict[str, list[str]]) -> int:
-    """Deepest parent-chain length (0 = no parents)."""
-    result = 0
-    for t in tasks:
-        stack = [(t["id"], 0)]
-        while stack:
-            node, d = stack.pop()
-            result = max(result, d)
-            for p in deps.get(node, []):
-                stack.append((p, d + 1))
-    return result

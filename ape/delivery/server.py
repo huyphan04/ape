@@ -26,7 +26,8 @@ from ape.app.control import ControlPlane
 from ape.app.intake import create_project
 from ape.app.orchestrator import Orchestrator
 from ape.app.runner import ExecutionRunner, RunnerBusy
-from ape.domain.policy import DATA_DIR, Policy, load_config, strata_api_key
+from ape.domain.policy import (DATA_DIR, DEFAULTS, Policy, load_config,
+                                strata_api_key)
 from ape.infra.execeng import ExecutionEngine
 from ape.infra.lockfile import LockFile
 from ape.infra.store import Store
@@ -212,6 +213,7 @@ class ApeServer:
         self.broker = EventBroker(self.data_dir / "ape.db",
                                   interval_s=broker_interval_s)
         self._http: ThreadingHTTPServer | None = None
+        self._http_thread: threading.Thread | None = None
 
     # ---------------------------------------------------------------- token
     def _load_token(self) -> str:
@@ -249,26 +251,22 @@ class ApeServer:
         state and are resumed through an explicit control command.
         """
         notes: list[str] = []
-        orch = self.build_orchestrator()
-        try:
-            for project in self.store.list_projects():
-                pid = project["id"]
-                if project["status"] in ("paused", "stopped"):
-                    continue
-                tasks = self.store.list_tasks(pid)
-                if not any(t["status"] in self.INTERRUPTED for t in tasks):
-                    continue
-                if self.runner.active_pid is not None:
-                    notes.append(f"re-arm {pid}: execution already active")
-                    continue
-                try:
-                    self.runner.start(pid)
-                except RunnerBusy:
-                    notes.append(f"re-arm {pid}: runner busy")
-                    continue
-                notes.append(f"re-armed {pid} [{project['name']}]")
-        finally:
-            orch.store.close()
+        for project in self.store.list_projects():
+            pid = project["id"]
+            if project["status"] in ("paused", "stopped"):
+                continue
+            tasks = self.store.list_tasks(pid)
+            if not any(t["status"] in self.INTERRUPTED for t in tasks):
+                continue
+            if self.runner.active_pid is not None:
+                notes.append(f"re-arm {pid}: execution already active")
+                continue
+            try:
+                self.runner.start(pid)
+            except RunnerBusy:
+                notes.append(f"re-arm {pid}: runner busy")
+                continue
+            notes.append(f"re-armed {pid} [{project['name']}]")
         return notes
 
     def serve(self) -> list[str]:
@@ -295,7 +293,6 @@ class ApeServer:
 
     # ------------------------------------------------------------ git views
     def git_view(self, project: dict, view: str) -> dict:
-        from ape.infra.execeng import ExecutionEngine
         engine = ExecutionEngine(project["workspace"])  # no recorder: read-only
         if view == "status":
             return {"view": view, "status": engine.status_porcelain()}
@@ -480,7 +477,6 @@ class ApeHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"projects": projects})
 
     def route_project_create(self) -> None:
-        from ape.domain.policy import DEFAULTS
         body = self._read_body()
         name = str(body.get("name", "")).strip()
         objective = str(body.get("objective", "")).strip()
@@ -557,7 +553,6 @@ class ApeHandler(BaseHTTPRequestHandler):
         if sub == "inference":
             return self._send_json(200, self.ape.store.inference_usage(pid))
         if sub == "policy":
-            from ape.domain.policy import DEFAULTS
             limits = {**DEFAULTS, **self.ape.store.get_policy(pid)}
             return self._send_json(200, {"policy": limits})
         if sub == "control":
@@ -614,7 +609,6 @@ class ApeHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"recovered": notes})
 
     def route_policy_put(self, project: dict, body: dict) -> None:
-        from ape.domain.policy import DEFAULTS
         pid = project["id"]
         applied = {}
         for key, value in body.items():
@@ -682,5 +676,3 @@ class ApeHandler(BaseHTTPRequestHandler):
                     continue
                 elif opcode in (1, 2):
                     pass  # client text/binary: ignored (delivery is server->client)
-
-# note: ApeHandler instances carry `.ape` (bound via partial at serve time).

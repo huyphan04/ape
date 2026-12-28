@@ -70,34 +70,10 @@ class ApiClient:
     def project(self, pid):
         return self.request("GET", f"/api/projects/{pid}")
 
-    def tasks(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/tasks")
-
-    def deps(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/deps")
-
     def events(self, pid, after: int = 0, limit: int = 50, task=None):
         path = (f"/api/projects/{pid}/events?after={after}&limit={limit}"
                 + (f"&task={task}" if task else ""))
         return self.request("GET", path)
-
-    def evidence(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/evidence")
-
-    def checkpoints(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/checkpoints")
-
-    def git(self, pid, view: str = "status"):
-        return self.request("GET", f"/api/projects/{pid}/git?view={view}")
-
-    def inference(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/inference")
-
-    def policy(self, pid):
-        return self.request("GET", f"/api/projects/{pid}/policy")
-
-    def policy_set(self, pid, mapping: dict):
-        return self.request("PUT", f"/api/projects/{pid}/policy", mapping)
 
     def control(self, pid, command: str, reason: str = "", source: str = "cli"):
         return self.request("POST", f"/api/projects/{pid}/control", {
@@ -105,9 +81,6 @@ class ApiClient:
 
     def control_state(self, pid):
         return self.request("GET", f"/api/projects/{pid}/control")
-
-    def recover(self, pid):
-        return self.request("POST", f"/api/projects/{pid}/recover", {})
 
 
 def _parse(raw: bytes):

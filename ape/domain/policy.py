@@ -79,9 +79,6 @@ class Policy:
     def limits(self, project_id: str) -> dict:
         return {**DEFAULTS, **self.store.get_policy(project_id)}
 
-    def limit(self, project_id: str, key: str):
-        return self.limits(project_id).get(key, DEFAULTS.get(key))
-
     def set_limit(self, project_id: str, key: str, value) -> None:
         if key not in DEFAULTS:
             raise KeyError(f"unknown policy key: {key}")
